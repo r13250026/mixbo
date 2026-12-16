@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import json
+import os
+import platform
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .config import ExperimentConfig
+from .registry import build
+from .algorithms import ModularBO, CoCaBO
+from .loop import BOLoop
+from .trust_region import TrustRegion
+
+
+def _jsonable(o):
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, (np.floating,)):
+        return float(o)
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, dict):
+        return {k: _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    return o
+
+
+def _atomic_write_json(path: Path, obj):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(_jsonable(obj), f)
+    os.replace(tmp, path)
+
+
+def _env_info() -> dict:
+    info = dict(python=platform.python_version(), platform=platform.platform())
+    for m in ("numpy", "scipy", "torch", "tabpfn"):
+        try:
+            info[m] = __import__(m).__version__
+        except Exception:
+            info[m] = None
+    try:
+        info["git_commit"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, cwd=Path(__file__).parent).decode().strip()
+    except Exception:
+        info["git_commit"] = None
+    return info
+
+
+def build_loop(cfg: ExperimentConfig, seed: int, verbose=False) -> BOLoop:
+    """Same seed -> same problem instance and same initial design for every method."""
+    ss = np.random.SeedSequence(seed)
+    c_init, c_prob, c_sur, c_opt, c_tr = [np.random.default_rng(s) for s in ss.spawn(5)]
+    pk = dict(cfg.problem)
+    problem = build("problem", pk.pop("name"), rng=c_prob, **pk)
+    space = problem.space
+    X_init = space.sample(cfg.n_init, c_init)
+    tr = TrustRegion(space, c_tr, enabled=cfg.trust_region, **cfg.tr_kwargs)
+    acq = build("acquisition", cfg.acq)
+    surrogate = build("surrogate", cfg.surrogate, space, c_sur, **cfg.surrogate_kwargs)
+    if cfg.algorithm == "CoCaBO":
+        alg = CoCaBO(space, c_opt, surrogate, acq, max_evals=cfg.acq_evals, horizon=cfg.total_budget)
+    else:
+        opt = build("optimizer", cfg.optimizer, space, c_opt, max_evals=cfg.acq_evals, **cfg.optimizer_kwargs)
+        alg = ModularBO(surrogate, acq, opt)
+    loop = BOLoop(problem, alg, tr, X_init, cfg.total_budget, verbose=verbose)
+    loop.surrogate = surrogate
+    return loop
+
+
+def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=True) -> list:
+    cfg.resolve()
+    out_dir = Path(results_dir) / cfg.problem_tag() / cfg.method_tag()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = out_dir / "config.json"
+    if cfg_path.exists() and not overwrite:
+        old = json.load(open(cfg_path))
+        if old.get("config") != _jsonable(cfg.core_dict()):
+            raise RuntimeError(f"{cfg_path} exists with a different config; set cfg.tag or results_dir "
+                               f"(or overwrite=True)")
+    _atomic_write_json(cfg_path, dict(config=cfg.core_dict(), display_name=cfg.display_name(),
+                                      env=_env_info(), created=time.strftime("%Y-%m-%d %H:%M:%S")))
+    paths = []
+    for seed in cfg.seeds:
+        path = out_dir / f"seed_{seed}.json"
+        paths.append(path)
+        if path.exists() and not overwrite:
+            if verbose:
+                print(f"[skip] {path} exists")
+            continue
+        if verbose:
+            print(f"[run] {cfg.problem_tag()} / {cfg.display_name()} / seed {seed}", flush=True)
+        loop = build_loop(cfg, seed, verbose=verbose)
+        res = loop.run()
+        res.update(seed=seed, display_name=cfg.display_name(), problem=loop.problem.info(),
+                   f_opt=loop.problem.f_opt)
+        _atomic_write_json(path, res)
+        if verbose:
+            print(f"  done: best {res['y'].min():.4f}  time {res['total_time']:.1f}s", flush=True)
+    return paths

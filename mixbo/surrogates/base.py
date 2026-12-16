@@ -1,0 +1,27 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+import numpy as np
+
+
+class Surrogate(ABC):
+    """Takes raw X ([cont | cat idx]); all encoding/embedding lives inside the surrogate."""
+
+    def __init__(self, space, rng: np.random.Generator, **kw):
+        self.space, self.rng = space, rng
+
+    @abstractmethod
+    def fit(self, X: np.ndarray, y: np.ndarray, n_ref: int | None = None):
+        """n_ref: standardise y with the mean/std of the first n_ref points (the window's init points)."""
+
+    @abstractmethod
+    def predict(self, X: np.ndarray):
+        """-> (mean, std) of the latent function, original y scale."""
+
+    @staticmethod
+    def _standardiser(y, n_ref):
+        ref = y[:n_ref] if n_ref else y
+        mu = float(np.mean(ref))
+        sd = float(np.std(ref)) if len(ref) > 1 else 1.0
+        return mu, (sd if sd > 1e-8 else 1.0)

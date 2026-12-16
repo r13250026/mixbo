@@ -1,0 +1,39 @@
+# mixbo — modular mixed-variable Bayesian optimisation
+
+Compare CoCaBO / Casmopolitan / BODi / TabPFN-based methods under one shared protocol (minimisation everywhere).
+
+## Quick start
+```bash
+pip install numpy scipy torch matplotlib            # tabpfn only for the TabPFN surrogate
+python tests/test_smoke.py                          # ~1 min
+python scripts/run.py --surrogate "GP(O)" --optimizer GA --cont 3 --cat 5 --levels 7 --seeds 42 43
+python scripts/run.py --preset Casmo --seeds 42 43   # also: BODi, CoCaBO
+python scripts/compare.py results/Ackley_cont3_cat5_levels7 --out cmp.png
+```
+Python API:
+```python
+from mixbo import ExperimentConfig, run
+run(ExperimentConfig(surrogate="GP(O)", acq="EI", optimizer="GA", trust_region=True, seeds=[42, 43],
+                     problem=dict(name="Ackley", cont=3, cat=5, levels=7)))
+```
+Results: `results/<problem>/<method>/{config.json, seed_<s>.json}`; existing seeds are skipped (resume);
+a folder whose config.json differs from the new config raises (use `tag=`). Files are written atomically.
+
+## Layout
+`space.py` (data layout, neighbours/mutation/crossover) · `problems.py` (Ackley) · `surrogates/` (GP(O), GP(TO), GP(Dict), TabPFN)
+· `acquisition.py` (EI) · `optimizers/` (HC, GA, SA, +continuous-only search for CoCaBO) · `trust_region.py`
+· `algorithms.py` (ModularBO, CoCaBO) · `loop.py` · `config.py` · `presets.py` · `runner.py`
+
+## Shared protocol (fixed by ExperimentConfig, never by presets)
+n_init=20 (same points for every method given a seed), budget=200 *total* evaluations incl. init and TR-restart points,
+q=1, TR on, 1000 acquisition evaluations per round for every optimiser, GP refit every round.
+Presets: `Casmo`=GP(TO)+EI+HC+TR, `BODi`=GP(Dict)+EI+HC (+TR added by us), `CoCaBO`=EXP3+GP(O)+EI (+TR added by us).
+
+## Known deviations / TODO (please read before reporting results)
+* CoCaBO: EXP3 reward and gamma are **provisional** (not in the paper text); check the official code. UCB->EI, lambda fixed 0.5.
+* TabPFN surrogate is **untested** (no weights in the dev sandbox); std comes from quantiles.
+* HC: batched steepest ascent with gradient-free continuous perturbation (papers: first-improvement / gradient step).
+* TR: random restart only (UCB restart TODO); L_h0 = 0.8*n_cat is inferred; success threshold 1e-3 relative (TuRBO).
+* Bounds for GP(TO) ell [0.01,20] and GP(Dict) lengthscales [0.05,100] are our choice (not in the papers).
+* Ackley: level k -> k/(L-1); `perm="seed"` (default) permutes labels per seed so ordinal structure is hidden.
+* Dictionary of GP(Dict) is not saved in result files (surrogate.dictionary holds the last one).
