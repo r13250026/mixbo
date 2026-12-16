@@ -97,6 +97,59 @@ def test_restart_path():
         assert len(r["y"]) == 40 and r["n_restarts"] >= 1 and "restart" in r["phase"]
 
 
+def _bar_cls():
+    try:
+        from tabpfn.architectures.shared.bar_distribution import FullSupportBarDistribution
+        return FullSupportBarDistribution
+    except Exception:
+        return None
+
+
+def test_tabpfn_bar_ei_matches_analytic_gaussian():
+    """Fake regressor whose predictive dist of -y is N(m(x), s) on a fine grid; checks sign handling
+    (fit on -y, best_f = -y_best) against closed-form Gaussian EI, for both ei_mode settings."""
+    from scipy.stats import norm
+    from mixbo.acquisition import ExpectedImprovement
+    from mixbo.surrogates.tabpfn import TabPFNSurrogate
+    Bar = _bar_cls()
+    if Bar is None:
+        print("  (skipped: tabpfn bar_distribution not importable)")
+        return
+    borders = torch.linspace(-30, 30, 3001, dtype=torch.float64)
+    crit = Bar(borders)
+    centers = (borders[1:] + borders[:-1]) / 2
+    width = borders[1] - borders[0]
+    S = 1.5
+
+    def mfun(X):
+        return -(2.0 * X[:, 0] - 0.5 * X[:, 3])      # mean of -y
+
+    class FakeReg:
+        def __init__(self, **kw): pass
+        def fit(self, X, y): self.y = y; return self
+        def predict(self, X, output_type="full"):
+            m = torch.as_tensor(mfun(np.asarray(X)))[:, None]
+            logits = (torch.distributions.Normal(m, S).log_prob(centers[None, :]) + torch.log(width)).float()
+            return {"logits": logits, "criterion": crit}
+
+    import tabpfn
+    tabpfn.TabPFNRegressor = FakeReg
+    sp = SearchSpace(3, [7] * 5)
+    rng = np.random.default_rng(0)
+    X = sp.sample(30, rng)
+    for mode in ("bar", "gaussian"):
+        sur = TabPFNSurrogate(sp, np.random.default_rng(1), ei_mode=mode, cat_encoding="native")
+        sur.fit(X, rng.random(30))
+        Xt = sp.sample(25, rng)
+        mu, sd = sur.predict(Xt)
+        assert np.allclose(mu, -mfun(Xt), atol=1e-3) and np.allclose(sd, S, atol=2e-2)
+        acq = ExpectedImprovement(); acq.update(sur, 0.7)
+        z = (0.7 - mu) / S
+        ref = S * (z * norm.cdf(z) + norm.pdf(z))
+        assert np.allclose(acq(Xt), ref, rtol=2e-2, atol=1e-4), mode
+        assert (sur.expected_improvement(Xt, 0.7) is None) == (mode == "gaussian")
+
+
 if __name__ == "__main__":
     import traceback
     ok = True

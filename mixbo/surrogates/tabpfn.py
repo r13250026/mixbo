@@ -1,10 +1,22 @@
-"""TabPFN surrogate.  NOTE: UNTESTED in the development sandbox (no model weights / GPU there).
+"""TabPFN surrogate with exact EI from the predicted bar distribution (default).
 
-mean  = predict(output_type="mean")
-std   ~ (q84 - q16) / 2 from output_type="quantiles"   (swap for the full-distribution variance if you prefer)
-Check the TabPFN version you install: the predict() signature has changed across releases.
+Follows the PFNs4BO / ``tabpfn_extensions.bayesian_optimization`` approach (Prior Labs, Apache-2.0):
+``predict(output_type="full")`` returns the logits and the raw-space ``FullSupportBarDistribution``;
+EI is then computed in closed form with ``criterion.ei(logits, best_f, maximize=True)``.
+
+* TabPFN's ``ei`` only supports *maximisation*, so we fit TabPFN on **-y** and use ``best_f = -min(y)``.
+  predict() maps back to the original scale (mean = -E[-y], std unchanged).
+* ei_mode="bar"      (default): exact EI from the bar distribution (no Gaussian assumption).
+  ei_mode="gaussian"           : Gaussian EI on mean/std taken from the same distribution (ablation baseline).
+* y is passed unstandardised (TabPFN z-normalises internally), so ``n_ref`` is ignored.
+* cat_encoding: "onehot" (default) | "ordinal" (index/(L-1)) | "native" (raw index + ``categorical_features_indices``).
+
+API checked against the tabpfn 10.4.0 source (predict output keys, criterion.mean/variance/ei), but NOT run with
+real model weights in the development sandbox.  Needs the full ``tabpfn`` package, not tabpfn-client.
 """
 from __future__ import annotations
+
+import copy
 
 import numpy as np
 
@@ -14,12 +26,15 @@ from .base import Surrogate
 
 @register("surrogate", "TabPFN")
 class TabPFNSurrogate(Surrogate):
-    def __init__(self, space, rng, cat_encoding="onehot", device="cpu", n_estimators=8, **kw):
+    def __init__(self, space, rng, ei_mode="bar", cat_encoding="onehot", device="auto",
+                 n_estimators=8, **kw):
         super().__init__(space, rng)
-        assert cat_encoding in ("onehot", "ordinal")
-        self.cat_encoding, self.device, self.n_estimators, self.kw = cat_encoding, device, n_estimators, kw
-        self.model = None
+        assert ei_mode in ("bar", "gaussian") and cat_encoding in ("onehot", "ordinal", "native")
+        self.ei_mode, self.cat_encoding = ei_mode, cat_encoding
+        self.device, self.n_estimators, self.kw = device, n_estimators, kw
+        self.model, self._const = None, None
 
+    # ---- encoding ------------------------------------------------------
     def _encode(self, X):
         X = np.atleast_2d(X)
         nc = self.space.n_cont
@@ -28,22 +43,46 @@ class TabPFNSurrogate(Surrogate):
         for j, L in enumerate(self.space.cat_levels):
             if self.cat_encoding == "onehot":
                 parts.append(np.eye(L)[H[:, j]])
-            else:
-                parts.append((H[:, j:j + 1] / (L - 1)))
+            elif self.cat_encoding == "ordinal":
+                parts.append(H[:, j:j + 1] / (L - 1))
+            else:  # native
+                parts.append(H[:, j:j + 1].astype(float))
         return np.hstack(parts)
 
+    # ---- fit / predict ---------------------------------------------------
     def fit(self, X, y, n_ref=None):
-        from tabpfn import TabPFNRegressor  # lazy import
+        from tabpfn import TabPFNRegressor  # lazy import: only needed for this surrogate
         y = np.asarray(y, float)
-        self.ymean, self.ystd = self._standardiser(y, n_ref)
-        self.model = TabPFNRegressor(device=self.device, n_estimators=self.n_estimators,
-                                     random_state=int(self.rng.integers(2 ** 31 - 1)), **self.kw)
-        self.model.fit(self._encode(X), (y - self.ymean) / self.ystd)
+        self._const = bool(np.ptp(y) == 0.0)
+        self._y0 = float(y[0])
+        kw = dict(self.kw)
+        if self.cat_encoding == "native" and self.space.n_cat:
+            kw["categorical_features_indices"] = list(range(self.space.n_cont, self.space.dim))
+        self.model = TabPFNRegressor(n_estimators=self.n_estimators, device=self.device,
+                                     random_state=int(self.rng.integers(2 ** 31 - 1)), **kw)
+        self.model.fit(self._encode(X), -y)  # maximise -y  <=>  minimise y
         return self
 
+    def _full(self, X):
+        """(logits, criterion) with matching device/dtype.  The criterion is deep-copied because
+        moving the regressor's own module would break its next predict() on GPU."""
+        out = self.model.predict(self._encode(X), output_type="full")
+        logits = out["logits"].detach().float().cpu()
+        return logits, copy.deepcopy(out["criterion"]).to(device=logits.device).float()
+
     def predict(self, X):
-        Xe = self._encode(X)
-        mu = np.asarray(self.model.predict(Xe, output_type="mean"))
-        q = self.model.predict(Xe, output_type="quantiles", quantiles=[0.1587, 0.8413])
-        sd = (np.asarray(q[1]) - np.asarray(q[0])) / 2.0
-        return mu * self.ystd + self.ymean, np.maximum(sd, 1e-9) * self.ystd
+        n = len(np.atleast_2d(X))
+        if self._const:
+            return np.full(n, self._y0), np.full(n, 1e-9)
+        logits, bd = self._full(X)
+        mean_neg = bd.mean(logits).numpy()
+        std = bd.variance(logits).clamp_min(0.0).sqrt().numpy()
+        return -mean_neg, np.maximum(std, 1e-9)
+
+    def expected_improvement(self, X, y_best):
+        if self.ei_mode != "bar":
+            return None  # EI acquisition falls back to Gaussian EI on predict()
+        if self._const:
+            return np.zeros(len(np.atleast_2d(X)))
+        logits, bd = self._full(X)
+        return bd.ei(logits, -float(y_best), maximize=True).numpy()

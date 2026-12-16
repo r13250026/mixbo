@@ -19,6 +19,11 @@ class Surrogate(ABC):
     def predict(self, X: np.ndarray):
         """-> (mean, std) of the latent function, original y scale."""
 
+    def expected_improvement(self, X, y_best: float):
+        """Optional exact EI (minimisation). Return None to let the EI acquisition use the Gaussian
+        formula on predict()'s (mean, std)."""
+        return None
+
     @staticmethod
     def _standardiser(y, n_ref):
         ref = y[:n_ref] if n_ref else y

@@ -39,16 +39,21 @@ class ExperimentConfig:
     def total_budget(self) -> int:
         return self.budget if self.budget_includes_init else self.budget + self.n_init
 
+    def _surrogate_label(self) -> str:
+        if self.surrogate == "TabPFN" and self.surrogate_kwargs.get("ei_mode", "bar") == "gaussian":
+            return "TabPFN-gauss"
+        return self.surrogate
+
     def display_name(self) -> str:
         if self.preset:
             native = PRESETS[self.preset]["tr_native"]
             if self.trust_region:
                 return self.preset if native else f"{self.preset}+TR"
             return f"{self.preset}-noTR"
-        return f"{self.surrogate}+{self.acq}+{self.optimizer}" + ("+TR" if self.trust_region else "")
+        return f"{self._surrogate_label()}+{self.acq}+{self.optimizer}" + ("+TR" if self.trust_region else "")
 
     def method_tag(self) -> str:
-        base = self.preset if self.preset else f"{self.surrogate}__{self.acq}__{self.optimizer}"
+        base = self.preset if self.preset else f"{self._surrogate_label()}__{self.acq}__{self.optimizer}"
         return f"{base}__tr{int(self.trust_region)}" + (f"__{self.tag}" if self.tag else "")
 
     def problem_tag(self) -> str:

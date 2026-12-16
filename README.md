@@ -29,9 +29,12 @@ n_init=20 (same points for every method given a seed), budget=200 *total* evalua
 q=1, TR on, 1000 acquisition evaluations per round for every optimiser, GP refit every round.
 Presets: `Casmo`=GP(TO)+EI+HC+TR, `BODi`=GP(Dict)+EI+HC (+TR added by us), `CoCaBO`=EXP3+GP(O)+EI (+TR added by us).
 
+## Credits
+TabPFN-as-BO-surrogate follows PFNs4BO (Mueller et al., 2023) and `tabpfn_extensions.bayesian_optimization` (Prior Labs, Apache-2.0). If you copy code from there, keep its license header.
+
 ## Known deviations / TODO (please read before reporting results)
 * CoCaBO: EXP3 reward and gamma are **provisional** (not in the paper text); check the official code. UCB->EI, lambda fixed 0.5.
-* TabPFN surrogate is **untested** (no weights in the dev sandbox); std comes from quantiles.
+* TabPFN surrogate: default `ei_mode="bar"` = exact EI from the predicted bar distribution (fit on -y, `best_f=-y_best`); `ei_mode="gaussian"` (results tagged `TabPFN-gauss`) is the ablation baseline. API checked against the tabpfn 10.4.0 source and the numerics against the real `FullSupportBarDistribution`, but **never run with real model weights** (needs full `tabpfn`, not tabpfn-client). Categorical encoding: onehot (default) | ordinal | native.
 * HC: batched steepest ascent with gradient-free continuous perturbation (papers: first-improvement / gradient step).
 * TR: random restart only (UCB restart TODO); L_h0 = 0.8*n_cat is inferred; success threshold 1e-3 relative (TuRBO).
 * Bounds for GP(TO) ell [0.01,20] and GP(Dict) lengthscales [0.05,100] are our choice (not in the papers).
