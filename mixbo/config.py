@@ -40,9 +40,13 @@ class ExperimentConfig:
         return self.budget if self.budget_includes_init else self.budget + self.n_init
 
     def _surrogate_label(self) -> str:
-        if self.surrogate == "TabPFN" and self.surrogate_kwargs.get("ei_mode", "bar") == "gaussian":
-            return "TabPFN-gauss"
-        return self.surrogate
+        if self.surrogate != "TabPFN":
+            return self.surrogate
+        label = "TabPFN"
+        if self.surrogate_kwargs.get("ei_mode", "bar") == "gaussian":
+            label += "-gauss"
+        enc = self.surrogate_kwargs.get("cat_encoding", "onehot")
+        return label if enc == "onehot" else f"{label}-{enc}"
 
     def display_name(self) -> str:
         if self.preset:

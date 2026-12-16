@@ -1,6 +1,7 @@
 """Run one experiment config (all seeds). Example:
     python scripts/run.py --surrogate "GP(O)" --optimizer GA --cont 3 --cat 5 --levels 7 --seeds 42 43
     python scripts/run.py --preset Casmo --seeds 42 43
+    python scripts/run.py --surrogate TabPFN --optimizer GA --surrogate-kwargs '{"cat_encoding": "native"}'
     python scripts/run.py --config my_config.json
 """
 import argparse
@@ -29,6 +30,8 @@ def main():
     ap.add_argument("--n-init", type=int, default=20)
     ap.add_argument("--budget", type=int, default=200, help="total evaluations (incl. init)")
     ap.add_argument("--acq-evals", type=int, default=1000)
+    ap.add_argument("--surrogate-kwargs", default="{}", help='JSON, e.g. \'{"cat_encoding": "native"}\'')
+    ap.add_argument("--optimizer-kwargs", default="{}", help="JSON passed to the optimiser")
     ap.add_argument("--tag", default="")
     ap.add_argument("--results-dir", default="results")
     ap.add_argument("--overwrite", action="store_true")
@@ -40,6 +43,7 @@ def main():
             preset=a.preset, surrogate=a.surrogate, acq=a.acq, optimizer=a.optimizer,
             trust_region=not a.no_tr, seeds=a.seeds, n_init=a.n_init, budget=a.budget,
             acq_evals=a.acq_evals, tag=a.tag,
+            surrogate_kwargs=json.loads(a.surrogate_kwargs), optimizer_kwargs=json.loads(a.optimizer_kwargs),
             problem=dict(name=a.problem, cont=a.cont, cat=a.cat, levels=a.levels,
                          **({} if a.perm == "seed" else {"perm": a.perm})))
     run(cfg, results_dir=a.results_dir, overwrite=a.overwrite)
