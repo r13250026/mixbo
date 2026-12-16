@@ -25,6 +25,8 @@ def main():
     ap.add_argument("--cont", type=int, default=3)
     ap.add_argument("--cat", type=int, default=5)
     ap.add_argument("--levels", type=int, default=7)
+    ap.add_argument("--scale", type=float, default=32.768,
+                    help="Ackley window [-scale, scale]; 32.768 = standard domain (MCBO)")
     ap.add_argument("--perm", default="seed", choices=["seed", "fixed", "none"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[42, 43])
     ap.add_argument("--n-init", type=int, default=20)
@@ -44,7 +46,7 @@ def main():
             trust_region=not a.no_tr, seeds=a.seeds, n_init=a.n_init, budget=a.budget,
             acq_evals=a.acq_evals, tag=a.tag,
             surrogate_kwargs=json.loads(a.surrogate_kwargs), optimizer_kwargs=json.loads(a.optimizer_kwargs),
-            problem=dict(name=a.problem, cont=a.cont, cat=a.cat, levels=a.levels,
+            problem=dict(name=a.problem, cont=a.cont, cat=a.cat, levels=a.levels, scale=a.scale,
                          **({} if a.perm == "seed" else {"perm": a.perm})))
     run(cfg, results_dir=a.results_dir, overwrite=a.overwrite)
 

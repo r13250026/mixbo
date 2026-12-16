@@ -18,6 +18,23 @@ def test_ackley_optimum_all_modes():
         assert (p(X) >= -1e-12).all()
 
 
+def test_ackley_scale_symmetric_and_odd_levels():
+    for scale in (1.0, 2.0, 32.768):
+        p = Ackley(3, 5, 11, scale=scale, perm="none")
+        assert abs(p(p.optimum_x()[None])[0]) < 1e-12
+        assert np.array_equal(p.optimum_x()[3:], np.full(5, 5.0))          # centre label under identity map
+        # two-sided symmetry: flipping a level m -> L-1-m (u -> -u) leaves f unchanged
+        X = p.space.sample(50, np.random.default_rng(0)); Y = X.copy(); Y[:, 3:] = 10 - Y[:, 3:]; Y[:, :3] = 1 - Y[:, :3]
+        assert np.allclose(p(X), p(Y))
+    p = Ackley(3, 5, 11, perm="none")
+    f0 = p(p.space.sample(100000, np.random.default_rng(1)))
+    assert 20.5 < f0.mean() < 21.9                                          # standard-domain start ~ 21
+    try:
+        Ackley(3, 5, 10, perm="none"); assert False, "even levels must be rejected"
+    except AssertionError as e:
+        assert "odd" in str(e)
+
+
 def test_tr_project_and_contains():
     sp = SearchSpace(3, [7] * 5)
     rng = np.random.default_rng(0)

@@ -29,6 +29,9 @@ class ExperimentConfig:
     tag: str = ""                        # extra folder suffix to separate otherwise-identical configs
 
     def resolve(self) -> "ExperimentConfig":
+        self.problem = dict(self.problem)
+        if self.problem.get("name") == "Ackley":
+            self.problem.setdefault("scale", 32.768)   # recorded in config.json and in the folder name
         if self.preset:
             p = PRESETS[self.preset]
             for k in ("algorithm", "surrogate", "acq", "optimizer"):

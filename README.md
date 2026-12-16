@@ -38,5 +38,5 @@ TabPFN-as-BO-surrogate follows PFNs4BO (Mueller et al., 2023) and `tabpfn_extens
 * HC: batched steepest ascent with gradient-free continuous perturbation (papers: first-improvement / gradient step).
 * TR: random restart only (UCB restart TODO); L_h0 = 0.8*n_cat is inferred; success threshold 1e-3 relative (TuRBO).
 * Bounds for GP(TO) ell [0.01,20] and GP(Dict) lengthscales [0.05,100] are our choice (not in the papers).
-* Ackley: level k -> k/(L-1); `perm="seed"` (default) permutes labels per seed so ordinal structure is hidden.
+* Ackley: window [-scale, scale]^d, default `scale=32.768` (standard domain, = MCBO); continuous x in [0,1] -> u = 2*scale*(x-0.5) (optimum at the centre); categorical level m -> u = -scale + 2*scale*m/(L-1) (two-sided symmetric), so **levels must be odd**. `perm="seed"` (default) permutes labels per seed so ordinal structure is hidden. Smaller `--scale` (e.g. 2) gives a more funnel-dominated, easier landscape. Results of earlier versions (cat values k/(L-1), continuous in [-1,1]) are a different benchmark and live in folders without `_scale...`.
 * Dictionary of GP(Dict) is not saved in result files (surrogate.dictionary holds the last one).
