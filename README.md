@@ -21,8 +21,27 @@ a folder whose config.json differs from the new config raises (use `tag=`). File
 
 `compare.py` prints checkpoint tables (mean/SE/SD/median), AUC (= mean regret over all evaluations), the share of
 runs below regret thresholds, and paired differences vs a baseline (bootstrap 95% CI over seeds); all methods are
-restricted to their common seeds by default. The regret plot (mean ± SE, log axis, 300 dpi) is written to
+restricted to their common seeds by default. It also reports how active the trust region was (share of BO steps with L_h < n_cat or L_x < 1, mean sizes, restarts per run) — with the paper's parameters (fail_tol=40) the TR is almost inactive within 200 evaluations. The regret plot (mean ± SE, log axis, 300 dpi) is written to
 `results/<problem folder name>_regret.png` (override with `--out`, `--dpi`).
+
+## Trust-region parameters
+`--tr-kwargs '{"fail_tol": 8, "succ_tol": 3}'` (any `TrustRegion` argument). Non-default values are appended to the method
+folder (`GP(O)__EI__SA__tr1-fail_tol8_succ_tol3`) and to the display name (`...+TR[fail_tol=8,succ_tol=3]`), so they never
+mix with default-parameter results. Unknown keys / invalid problem settings fail before any folder is created.
+
+## Test problems
+`--problem Ackley | Levy | Rosenbrock | Branin | Hartmann`. All share one construction: the function is evaluated on a window
+centred at its global optimum (continuous x in [0,1] -> u* + 2h(x-0.5); categorical level m -> u* + 2h(m/(L-1)-0.5), two-sided
+symmetric grid, `levels` must be odd), h = `--scale` (default = half the standard domain width). Label permutation `--perm`,
+coordinate assignment `--layout` (matters for non-symmetric functions), `--transform none|log1p`.
+
+| problem | variables (cont+cat) | default h | optimum | notes |
+|---|---|---|---|---|
+| Ackley | any | 32.768 | 0 | standard domain (= MCBO) |
+| Levy | >= 2 | 10 | 0 | window [-9, 11] |
+| Rosenbrock | >= 2 | 7.5 | 0 | log1p by default (raw range ~1e3..1e6) |
+| Branin | exactly 2 | 7.5 | 0.397887 | window excludes one of the three global minima |
+| Hartmann | 3 or 6 | 0.5 | -3.86278 / -3.32237 | |
 
 ## Layout
 `space.py` (data layout, neighbours/mutation/crossover) · `problems.py` (Ackley) · `surrogates/` (GP(O), GP(TO), GP(Dict), TabPFN)

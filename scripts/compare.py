@@ -4,7 +4,7 @@
     python scripts/compare.py "results/<problem>/GP(O)__EI__GA__tr1" "results/<problem>/Casmo__tr1" --baseline Casmo
 
 Prints: overview, checkpoint tables (mean / SE / SD / median), AUC (= mean regret over all evaluations),
-share of runs whose final regret is below thresholds, and paired differences vs a baseline method
+share of runs whose final regret is below thresholds, how active the trust region was, and paired differences vs a baseline method
 (mean difference with bootstrap 95% CI over seeds, median difference, #seeds where the method wins).
 The regret plot (mean +- SE, log axis) is saved in the results folder, named after the problem folder.
 By default every method is restricted to the seeds that ALL methods have finished (paired design).
@@ -34,14 +34,22 @@ def method_dirs(paths):
 
 
 def load_method(d):
-    name = json.load(open(d / "config.json")).get("display_name", d.name)
+    meta = json.load(open(d / "config.json"))
+    c = meta.get("config", {})
+    name = meta.get("display_name", d.name)
+    info = dict(tr=bool(c.get("trust_region", False)), n_cat=int(c.get("problem", {}).get("cat", 0)),
+                L_x_max=float(c.get("tr_kwargs", {}).get("L_x_max", 1.6)))
     runs = {}
     for f in sorted(d.glob("seed_*.json")):
         r = json.load(open(f))
+        st = r.get("steps", [])
         runs[int(r.get("seed", f.stem.split("_")[1]))] = dict(
             regret=np.asarray(r["best_so_far"], float) - float(r.get("f_opt", 0.0)),
-            time=float(r.get("total_time", np.nan)))
-    return dict(name=name, dir=d, runs=runs)
+            time=float(r.get("total_time", np.nan)),
+            L_h=np.array([s["tr"]["L_h"] for s in st if "tr" in s], float),
+            L_x=np.array([s["tr"]["L_x"] for s in st if "tr" in s], float),
+            restarts=int(r.get("n_restarts", 0)))
+    return dict(name=name, dir=d, runs=runs, info=info)
 
 
 def auto_out(dirs):
@@ -164,6 +172,24 @@ def main():
     for m in M:
         mu, se, sd, med = mean_se_sd_med(m["auc"])
         print(f"{m['name'].ljust(w)}{f(mu, 10)}{f(se, 10)}{f(sd, 10)}{f(med, 10)}")
+
+    # ---- trust-region activity (is the TR actually restricting the search?)
+    print("\n== trust region activity (BO steps; averaged over seeds) ==")
+    print(f"{'method'.ljust(w)}{'L_h<n_cat':>11s}{'L_x<1':>9s}{'either':>9s}{'mean L_h':>10s}{'mean L_x':>10s}{'restarts/run':>14s}")
+    for m in M:
+        if not m["info"]["tr"]:
+            print(f"{m['name'].ljust(w)}{'(TR off)':>11s}")
+            continue
+        nc, runs = m["info"]["n_cat"], list(m["runs"].values())
+        fh = np.mean([np.mean(r["L_h"] < nc) for r in runs]) if nc else np.nan
+        fx = np.mean([np.mean(r["L_x"] < 1.0) for r in runs])
+        fe = np.mean([np.mean((r["L_h"] < nc) | (r["L_x"] < 1.0)) for r in runs])
+        rs = [r["restarts"] for r in runs]
+        print(f"{m['name'].ljust(w)}{100 * fh:10.0f}%{100 * fx:8.0f}%{100 * fe:8.0f}%"
+              f"{np.mean([r['L_h'].mean() for r in runs]):10.2f}{np.mean([r['L_x'].mean() for r in runs]):10.2f}"
+              f"{np.mean(rs):9.1f} (max {max(rs)})")
+    print("   (L_h<n_cat: Hamming ball excludes part of the categorical space; L_x<1: box side below the full range;"
+          " ~0% = the TR is effectively inactive)")
 
     # ---- success rates
     print(f"\n== share of runs with final regret < threshold ==")

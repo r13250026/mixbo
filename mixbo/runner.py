@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import ExperimentConfig
+from .config import ExperimentConfig, ConfigError
 from .registry import build
 from .algorithms import ModularBO, CoCaBO
 from .loop import BOLoop
@@ -73,8 +73,19 @@ def build_loop(cfg: ExperimentConfig, seed: int, verbose=False) -> BOLoop:
     return loop
 
 
-def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=True) -> list:
+def validate(cfg: ExperimentConfig) -> None:
+    """Fail early (before any folder is created) on invalid settings."""
     cfg.resolve()
+    pk = dict(cfg.problem)
+    try:
+        problem = build("problem", pk.pop("name"), rng=np.random.default_rng(0), **pk)
+        TrustRegion(problem.space, np.random.default_rng(0), enabled=cfg.trust_region, **cfg.tr_kwargs)
+    except (ValueError, AssertionError, TypeError, KeyError, NotImplementedError) as e:
+        raise ConfigError(str(e)) from e
+
+
+def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=True) -> list:
+    validate(cfg)
     out_dir = Path(results_dir) / cfg.problem_tag() / cfg.method_tag()
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = out_dir / "config.json"

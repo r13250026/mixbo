@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mixbo import ExperimentConfig, run  # noqa: E402
+from mixbo import ExperimentConfig, ConfigError, run, available, validate  # noqa: E402
 
 
 def main():
@@ -21,18 +21,27 @@ def main():
     ap.add_argument("--acq", default="EI")
     ap.add_argument("--optimizer", default="HC")
     ap.add_argument("--no-tr", action="store_true")
-    ap.add_argument("--problem", default="Ackley")
+    ap.add_argument("--problem", default="Ackley", choices=available("problem"),
+                    help="Branin needs --cont+--cat = 2, Hartmann 3 or 6")
     ap.add_argument("--cont", type=int, default=3)
     ap.add_argument("--cat", type=int, default=5)
     ap.add_argument("--levels", type=int, default=7)
-    ap.add_argument("--scale", type=float, default=32.768,
-                    help="Ackley window [-scale, scale]; 32.768 = standard domain (MCBO)")
+    ap.add_argument("--scale", type=float, default=None,
+                    help="window half-width in the function's own units; default = half the standard domain "
+                         "(Ackley 32.768, Levy 10, Rosenbrock 7.5, Branin 7.5, Hartmann 0.5)")
+    ap.add_argument("--layout", default="cat_first", choices=["cat_first", "cont_first", "interleaved"],
+                    help="which function coordinates are categorical (irrelevant for Ackley)")
+    ap.add_argument("--transform", default=None, choices=["none", "log1p"],
+                    help="objective transform (default: log1p for Rosenbrock, none otherwise)")
     ap.add_argument("--perm", default="seed", choices=["seed", "fixed", "none"])
     ap.add_argument("--seeds", type=int, nargs="+", default=[42, 43])
     ap.add_argument("--n-init", type=int, default=20)
     ap.add_argument("--budget", type=int, default=200, help="total evaluations (incl. init)")
     ap.add_argument("--acq-evals", type=int, default=1000)
     ap.add_argument("--surrogate-kwargs", default="{}", help='JSON, e.g. \'{"cat_encoding": "native"}\'')
+    ap.add_argument("--tr-kwargs", default="{}",
+                    help='JSON for the trust region, e.g. \'{"fail_tol": 8, "succ_tol": 3}\' '
+                         '(non-default values are added to the result folder name)')
     ap.add_argument("--optimizer-kwargs", default="{}", help="JSON passed to the optimiser")
     ap.add_argument("--tag", default="")
     ap.add_argument("--results-dir", default="results")
@@ -46,8 +55,16 @@ def main():
             trust_region=not a.no_tr, seeds=a.seeds, n_init=a.n_init, budget=a.budget,
             acq_evals=a.acq_evals, tag=a.tag,
             surrogate_kwargs=json.loads(a.surrogate_kwargs), optimizer_kwargs=json.loads(a.optimizer_kwargs),
-            problem=dict(name=a.problem, cont=a.cont, cat=a.cat, levels=a.levels, scale=a.scale,
+            tr_kwargs=json.loads(a.tr_kwargs),
+            problem=dict(name=a.problem, cont=a.cont, cat=a.cat, levels=a.levels,
+                         **({} if a.scale is None else {"scale": a.scale}),
+                         **({} if a.transform is None else {"transform": a.transform}),
+                         **({} if a.layout == "cat_first" else {"layout": a.layout}),
                          **({} if a.perm == "seed" else {"perm": a.perm})))
+    try:
+        validate(cfg)
+    except ConfigError as e:
+        sys.exit(f"error: {e}")
     run(cfg, results_dir=a.results_dir, overwrite=a.overwrite)
 
 

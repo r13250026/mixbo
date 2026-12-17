@@ -167,6 +167,131 @@ def test_tabpfn_bar_ei_matches_analytic_gaussian():
         assert (sur.expected_improvement(Xt, 0.7) is None) == (mode == "gaussian")
 
 
+# ------------------------------------------------------------------ new problems
+FUNCS = [("Ackley", 3, 5), ("Levy", 3, 5), ("Rosenbrock", 3, 5), ("Branin", 1, 1), ("Hartmann", 3, 3), ("Hartmann", 1, 2)]
+
+
+def _mk(name, cont, cat, levels=11, **kw):
+    kw.setdefault("rng", np.random.default_rng(0))
+    return build("problem", name, cont=cont, cat=cat, levels=levels, **kw)
+
+
+def test_functions_optimum_reachable_and_not_beaten():
+    rng = np.random.default_rng(3)
+    for name, c, k in FUNCS:
+        for perm in ("none", "fixed", "seed"):
+            for layout in ("cat_first", "cont_first", "interleaved"):
+                for transform in (None, "log1p"):
+                    p = _mk(name, c, k, perm=perm, layout=layout, transform=transform)
+                    v = p(p.optimum_x()[None])[0]
+                    assert abs(v - p.f_opt) < 1e-9, (name, perm, layout, transform, v, p.f_opt)
+                    X = p.space.sample(2000, rng)
+                    assert (p(X) >= p.f_opt - 1e-9).all(), (name, perm, layout, transform)
+        # optimum is a (numerically) local minimum of the underlying function
+        p = _mk(name, c, k, perm="none")
+        U = p.u_star + 1e-3 * rng.normal(size=(500, len(p.u_star)))
+        assert (p._f(U) >= p.f_raw_opt - 1e-12).all(), name
+
+
+def test_known_optimal_values():
+    assert abs(_mk("Levy", 3, 5).f_opt) < 1e-12
+    assert abs(_mk("Rosenbrock", 3, 5, transform="none").f_opt) < 1e-12
+    assert _mk("Rosenbrock", 3, 5).f_opt == 0.0 and _mk("Rosenbrock", 3, 5).transform == "log1p"
+    assert abs(_mk("Branin", 1, 1).f_opt - 0.39788735772973816) < 1e-12
+    assert abs(_mk("Hartmann", 3, 3).f_opt - (-3.32237)) < 1e-4       # literature value, 6-D
+    assert abs(_mk("Hartmann", 1, 2).f_opt - (-3.86278)) < 1e-4       # literature value, 3-D
+    # second global minimum of Branin is reproduced by the function itself
+    b = _mk("Branin", 2, 0, perm="none"); assert abs(b._f(np.array([[9.42478, 2.475]]))[0] - 0.397887) < 1e-5
+
+
+def test_ackley_refactor_matches_original_formula():
+    rng = np.random.default_rng(5)
+    for scale in (2.0, 32.768):
+        p = _mk("Ackley", 3, 5, scale=scale, perm="none")
+        X = p.space.sample(300, rng)
+        u = np.hstack([2 * scale * (X[:, :3] - 0.5), -scale + 2 * scale * X[:, 3:] / 10])
+        ref = -20 * np.exp(-0.2 * np.sqrt((u ** 2).mean(1))) - np.exp(np.cos(2 * np.pi * u).mean(1)) + 20 + np.e
+        assert np.allclose(p(X), ref, atol=1e-9)
+
+
+def test_dimension_and_level_validation():
+    for name, c, k in (("Branin", 2, 1), ("Hartmann", 2, 2), ("Levy", 1, 0)):
+        try:
+            _mk(name, c, k); assert False, (name, c, k)
+        except ValueError:
+            pass
+    try:
+        _mk("Levy", 3, 5, levels=10); assert False
+    except AssertionError as e:
+        assert "odd" in str(e)
+
+
+def test_layout_changes_asymmetric_functions_but_not_ackley():
+    rng = np.random.default_rng(7)
+    X = _mk("Hartmann", 3, 3).space.sample(200, rng)
+    a, b = _mk("Hartmann", 3, 3, perm="none")(X), _mk("Hartmann", 3, 3, perm="none", layout="cont_first")(X)
+    assert not np.allclose(a, b)
+    X = _mk("Ackley", 3, 5).space.sample(200, rng)
+    assert np.allclose(_mk("Ackley", 3, 5, perm="none")(X), _mk("Ackley", 3, 5, perm="none", layout="interleaved")(X))
+
+
+def test_config_tags_and_defaults():
+    t = lambda **kw: ExperimentConfig(problem=dict(kw)).resolve().problem_tag()
+    assert t(name="Ackley", cont=3, cat=5, levels=11) == "Ackley_cont3_cat5_levels11_scale32.768"   # unchanged -> old results stay valid
+    assert t(name="Rosenbrock", cont=3, cat=5, levels=11) == "Rosenbrock_cont3_cat5_levels11_scale7.5_transformlog1p"
+    assert t(name="Levy", cont=3, cat=5, levels=11, layout="interleaved").endswith("_layout-interleaved")
+    assert t(name="Hartmann", cont=3, cat=3, levels=11, perm="none").endswith("_perm-none")
+
+
+def test_every_function_runs_end_to_end():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        for name, c, k in FUNCS:
+            cfg = _small(problem=dict(name=name, cont=c, cat=k, levels=11), budget=12, n_init=8)
+            r = json.load(open(run(cfg, results_dir=d, verbose=False)[0]))
+            assert len(r["y"]) == 12 and np.isfinite(r["y"]).all()
+            assert r["problem"]["function"] == name and r["f_opt"] == r["problem"]["f_opt"]
+            assert (np.array(r["best_so_far"]) >= r["f_opt"] - 1e-9).all()
+
+
+def test_tr_kwargs_tags_and_validation():
+    from mixbo import ConfigError, validate
+    base = ExperimentConfig(surrogate="GP(O)", optimizer="SA")
+    assert base.method_tag() == "GP(O)__EI__SA__tr1" and base.display_name() == "GP(O)+EI+SA+TR"     # unchanged
+    c = ExperimentConfig(surrogate="GP(O)", optimizer="SA", tr_kwargs=dict(succ_tol=3, fail_tol=8))
+    assert c.method_tag() == "GP(O)__EI__SA__tr1-fail_tol8_succ_tol3"
+    assert c.display_name() == "GP(O)+EI+SA+TR[fail_tol=8,succ_tol=3]"
+    off = ExperimentConfig(surrogate="GP(O)", optimizer="SA", trust_region=False, tr_kwargs=dict(fail_tol=8))
+    assert off.method_tag() == "GP(O)__EI__SA__tr0" and off.display_name() == "GP(O)+EI+SA"           # ignored when TR is off
+    for bad in (ExperimentConfig(tr_kwargs=dict(bogus=1)),
+                ExperimentConfig(problem=dict(name="Branin", cont=3, cat=5, levels=11)),
+                ExperimentConfig(problem=dict(name="Levy", cont=3, cat=5, levels=10))):
+        try:
+            validate(bad); assert False
+        except ConfigError:
+            pass
+
+
+def test_compare_reports_tr_activity():
+    import subprocess, tempfile
+    with tempfile.TemporaryDirectory() as d:
+        common = dict(n_init=8, budget=30, acq_evals=100, seeds=[0, 1, 2], surrogate_kwargs=dict(n_steps=10, n_restarts=1),
+                      problem=dict(name="Ackley", cont=3, cat=5, levels=11))
+        for kw in (dict(), dict(tr_kwargs=dict(fail_tol=2)), dict(trust_region=False)):
+            run(ExperimentConfig(surrogate="GP(O)", optimizer="SA", **common, **kw), results_dir=d, verbose=False)
+        prob = next(Path(d).iterdir())
+        out = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "scripts" / "compare.py"), str(prob),
+                              "--checkpoints", "20", "--n-boot", "100"], capture_output=True, text=True, check=True).stdout
+        assert "trust region activity" in out and "(TR off)" in out
+        sec = out[out.index("trust region activity"):].splitlines()[2:5]
+        act = {l.split()[0]: l for l in sec}
+        either = lambda l: float(l.split()[3].rstrip("%"))              # share of steps with a restricted TR
+        # initial sizes (L_h=4<5, L_x=0.8<1) count as restricted, so the default is >0 but clearly lower
+        assert either(act["GP(O)+EI+SA+TR"]) < 50 < either(act["GP(O)+EI+SA+TR[fail_tol=2]"]) or \
+            either(act["GP(O)+EI+SA+TR"]) < either(act["GP(O)+EI+SA+TR[fail_tol=2]"])
+        assert (prob.parent / f"{prob.name}_regret.png").exists()
+
+
 if __name__ == "__main__":
     import traceback
     ok = True
