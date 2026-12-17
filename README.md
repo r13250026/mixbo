@@ -8,7 +8,7 @@ pip install numpy scipy torch matplotlib            # tabpfn only for the TabPFN
 python tests/test_smoke.py                          # ~1 min
 python scripts/run.py --surrogate "GP(O)" --optimizer GA --cont 3 --cat 5 --levels 7 --seeds 42 43
 python scripts/run.py --preset Casmo --seeds 42 43   # also: BODi, CoCaBO
-python scripts/compare.py results/Ackley_cont3_cat5_levels7 --out cmp.png
+python scripts/compare.py results/Ackley_cont3_cat5_levels11_scale32.768 --baseline Casmo
 ```
 Python API:
 ```python
@@ -18,6 +18,11 @@ run(ExperimentConfig(surrogate="GP(O)", acq="EI", optimizer="GA", trust_region=T
 ```
 Results: `results/<problem>/<method>/{config.json, seed_<s>.json}`; existing seeds are skipped (resume);
 a folder whose config.json differs from the new config raises (use `tag=`). Files are written atomically.
+
+`compare.py` prints checkpoint tables (mean/SE/SD/median), AUC (= mean regret over all evaluations), the share of
+runs below regret thresholds, and paired differences vs a baseline (bootstrap 95% CI over seeds); all methods are
+restricted to their common seeds by default. The regret plot (mean ± SE, log axis, 300 dpi) is written to
+`results/<problem folder name>_regret.png` (override with `--out`, `--dpi`).
 
 ## Layout
 `space.py` (data layout, neighbours/mutation/crossover) · `problems.py` (Ackley) · `surrogates/` (GP(O), GP(TO), GP(Dict), TabPFN)
