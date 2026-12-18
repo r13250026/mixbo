@@ -3,7 +3,8 @@
 One step evaluates *all* feasible Hamming-1 neighbours plus ``n_cont_perturb`` Gaussian perturbations of
 the continuous part in a single batch, and moves to the best if it improves.  Starts: the TR centre plus
 the best of a pool of 'spray' (centre's neighbours) and random-in-TR points.
-Casmopolitan's HC is the k=1 (one random neighbour per step) special case; BODi's is this steepest version.
+``parallel=True`` advances all starts in lock-step (one predict() per step instead of one per start and step), which keeps
+the systematic neighbourhood search but needs far fewer calls.  Casmopolitan's HC is the k=1 (one random neighbour per step) special case; BODi's is this steepest version.
 The continuous part uses gradient-free perturbation so that it also works with TabPFN
 (a gradient-based 'faithful' variant for GPs is TODO).
 """
@@ -18,8 +19,8 @@ from .base import AcqOptimizer
 @register("optimizer", "HC")
 class HillClimbing(AcqOptimizer):
     def __init__(self, space, rng, max_evals=1000, n_pool=100, n_starts=3, n_cont_perturb=10,
-                 perturb_frac=0.2, **kw):
-        self.n_pool, self.n_starts = n_pool, n_starts
+                 perturb_frac=0.2, parallel=False, **kw):
+        self.n_pool, self.n_starts, self.parallel = n_pool, n_starts, bool(parallel)
         self.n_cont_perturb, self.perturb_frac = n_cont_perturb, perturb_frac
         super().__init__(space, rng, max_evals)
 
@@ -37,6 +38,24 @@ class HillClimbing(AcqOptimizer):
             parts.append(tr.project(C))
         return np.vstack(parts) if parts else np.empty((0, sp.dim))
 
+    def _climb_parallel(self, acq, tr, cur, cur_s):
+        active = np.ones(len(cur), dtype=bool)
+        while self.remaining() > 0 and active.any():
+            idx = np.flatnonzero(active)
+            sets = [self._candidates(cur[i], tr) for i in idx]
+            if sum(len(c) for c in sets) == 0:
+                break
+            Xc, sc = self._score(acq, np.vstack([c for c in sets if len(c)]))
+            pos = 0
+            for i, c in zip(idx, sets):
+                seg_x, seg_s = Xc[pos: pos + len(c)], sc[pos: pos + len(c)]
+                pos += len(c)
+                if len(seg_s) and seg_s.max() > cur_s[i]:
+                    j = int(np.argmax(seg_s))
+                    cur[i], cur_s[i] = seg_x[j], seg_s[j]
+                else:
+                    active[i] = False
+
     def optimize(self, acq, X_obs, tr):
         self._begin()
         sp = self.space
@@ -53,6 +72,9 @@ class HillClimbing(AcqOptimizer):
             pool.append(tr.sample(n_rand))
         Xp, sp_ = self._score(acq, np.vstack(pool))
         order = np.argsort(-sp_)[: self.n_starts]
+        if self.parallel:                      # lock-step: all starts advance together, ONE predict() per step
+            self._climb_parallel(acq, tr, Xp[order].copy(), sp_[order].copy())
+            return self._best(X_obs, tr)
         for x0, s0 in zip(Xp[order], sp_[order]):
             cur, cur_s = x0, s0
             while self.remaining() > 0:

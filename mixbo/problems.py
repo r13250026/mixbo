@@ -15,8 +15,10 @@ transform: "none" | "log1p" (y = log(1 + f - f_raw_opt); optimum becomes exactly
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from functools import lru_cache
 
 import numpy as np
+from scipy.optimize import minimize_scalar
 
 from .registry import register, _REGISTRY
 from .space import SearchSpace
@@ -224,6 +226,106 @@ class Hartmann(MixedFunction):
     def _f(self, U):
         h = _HART[U.shape[1]]
         return -(_HART_ALPHA * np.exp(-(h["A"][None] * (U[:, None, :] - h["P"][None]) ** 2).sum(-1))).sum(1)
+
+
+@register("problem", "Rastrigin")
+class Rastrigin(MixedFunction):
+    """Rastrigin (standard domain [-5.12, 5.12]^d, optimum 0 at the origin = window centre, so identical to the
+    standard domain).  Note: with L = 11 the level spacing (1.024) is almost one period of the cosine, so the
+    cosine term barely varies across the levels of a categorical variable."""
+    NAME, DEFAULT_SCALE = "Rastrigin", 5.12
+
+    def _optimum(self, d):
+        return np.zeros(d)
+
+    def _f(self, U):
+        return 10.0 * U.shape[1] + (U ** 2 - 10.0 * np.cos(2 * np.pi * U)).sum(1)
+
+
+@register("problem", "Powell")
+class Powell(MixedFunction):
+    """Powell singular function (standard domain [-4, 5]^d, optimum 0 at the origin); cont + cat must be a
+    multiple of 4.  Ill-conditioned (quartic terms) with a wide value range, hence log1p by default."""
+    NAME, DEFAULT_SCALE, DEFAULT_TRANSFORM = "Powell", 4.5, "log1p"
+
+    def _check_dim(self, d):
+        if d < 4 or d % 4:
+            raise ValueError(f"Powell needs cont + cat to be a multiple of 4 (e.g. 3+5 = 8), got {d}")
+
+    def _optimum(self, d):
+        return np.zeros(d)
+
+    def _f(self, U):
+        a, b, c, e = U[:, 0::4], U[:, 1::4], U[:, 2::4], U[:, 3::4]
+        return ((a + 10 * b) ** 2 + 5 * (c - e) ** 2 + (b - 2 * c) ** 4 + 10 * (a - e) ** 4).sum(1)
+
+
+@register("problem", "DixonPrice")
+class DixonPrice(MixedFunction):
+    """Dixon-Price (standard domain [-10, 10]^d, optimum 0 at x_i = 2^(-(2^i - 2)/2^i), i.e. a different value in
+    every coordinate).  Weights grow with the coordinate index, so ``layout`` matters.  Wide value range -> log1p."""
+    NAME, DEFAULT_SCALE, DEFAULT_TRANSFORM = "DixonPrice", 10.0, "log1p"
+
+    def _check_dim(self, d):
+        if d < 2:
+            raise ValueError(f"DixonPrice needs cont + cat >= 2, got {d}")
+
+    def _optimum(self, d):
+        return np.array([2.0 ** (-(2.0 ** i - 2.0) / 2.0 ** i) for i in range(1, d + 1)])
+
+    def _f(self, U):
+        i = np.arange(2, U.shape[1] + 1)
+        return (U[:, 0] - 1.0) ** 2 + (i * (2.0 * U[:, 1:] ** 2 - U[:, :-1]) ** 2).sum(1)
+
+
+@lru_cache(maxsize=None)
+def _michalewicz_optimum(d: int, m: int = 10) -> tuple:
+    """Michalewicz is separable: the global optimum is the per-coordinate 1-D minimum of
+    g_i(x) = -sin(x) sin(i x^2 / pi)^(2m) on [0, pi] (grid search + bounded refinement)."""
+    xs = np.linspace(0.0, np.pi, 20001)
+    out = []
+    for i in range(1, d + 1):
+        g = lambda x, i=i: -(np.sin(x) * np.sin(i * x ** 2 / np.pi) ** (2 * m))
+        j = int(np.argmin(g(xs)))
+        r = minimize_scalar(g, bounds=(xs[max(j - 2, 0)], xs[min(j + 2, len(xs) - 1)]), method="bounded",
+                            options=dict(xatol=1e-12))
+        out.append(float(r.x))
+    return tuple(out)
+
+
+@register("problem", "Michalewicz")
+class Michalewicz(MixedFunction):
+    """Michalewicz, m = 10 (standard domain [0, pi]^d, window width pi centred at the optimum; parts of the window
+    lie outside [0, pi], where the terms are >= 0).  The optimum has no closed form but is exact because the
+    function is separable.  Separable => coordinate-wise search is favoured; coordinate i has frequency i, so
+    ``layout`` matters."""
+    NAME, DEFAULT_SCALE = "Michalewicz", float(np.pi / 2)
+
+    def _check_dim(self, d):
+        if d < 1:
+            raise ValueError("Michalewicz needs cont + cat >= 1")
+
+    def _optimum(self, d):
+        return np.array(_michalewicz_optimum(d))
+
+    def _f(self, U):
+        i = np.arange(1, U.shape[1] + 1)
+        return -(np.sin(U) * np.sin(i * U ** 2 / np.pi) ** 20).sum(1)
+
+
+@register("problem", "StyblinskiTang")
+class StyblinskiTang(MixedFunction):
+    """Styblinski-Tang (standard domain [-5, 5]^d; per coordinate a global minimum at -2.9035 and a second minimum
+    at +2.7468).  The optimum is 0.29 of the width off-centre, so a window of the standard width (h = 5) would cut
+    the second minimum off; the default h = 6.5 (window [-9.40, 3.60]) keeps it.  Deviates from the standard
+    domain by construction."""
+    NAME, DEFAULT_SCALE = "StyblinskiTang", 6.5
+
+    def _optimum(self, d):
+        return np.full(d, -2.9035340278)
+
+    def _f(self, U):
+        return 0.5 * (U ** 4 - 16.0 * U ** 2 + 5.0 * U).sum(1)
 
 
 def problem_defaults(name: str) -> dict:

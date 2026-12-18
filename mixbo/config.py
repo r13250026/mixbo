@@ -62,17 +62,28 @@ class ExperimentConfig:
             return ""
         return ",".join(f"{k}={v}" for k, v in sorted(self.tr_kwargs.items()))
 
+    def _opt_suffix(self) -> str:
+        """Non-default optimiser parameters, e.g. 'parallel=True' ('' if none or the optimiser is unused)."""
+        algorithm = PRESETS[self.preset]["algorithm"] if self.preset else self.algorithm   # robust before resolve()
+        if algorithm == "CoCaBO" or not self.optimizer_kwargs:
+            return ""
+        return ",".join(f"{k}={v}" for k, v in sorted(self.optimizer_kwargs.items()))
+
     def display_name(self) -> str:
         suf = f"[{self._tr_suffix()}]" if self._tr_suffix() else ""
+        osuf = f"{{{self._opt_suffix()}}}" if self._opt_suffix() else ""
         if self.preset:
             native = PRESETS[self.preset]["tr_native"]
             if self.trust_region:
-                return (self.preset if native else f"{self.preset}+TR") + suf
-            return f"{self.preset}-noTR"
-        return f"{self._surrogate_label()}+{self.acq}+{self.optimizer}" + ("+TR" if self.trust_region else "") + suf
+                return (self.preset if native else f"{self.preset}+TR") + osuf + suf
+            return f"{self.preset}-noTR" + osuf
+        return (f"{self._surrogate_label()}+{self.acq}+{self.optimizer}" + osuf
+                + ("+TR" if self.trust_region else "") + suf)
 
     def method_tag(self) -> str:
         base = self.preset if self.preset else f"{self._surrogate_label()}__{self.acq}__{self.optimizer}"
+        if self._opt_suffix():
+            base += "-" + self._opt_suffix().replace("=", "").replace(",", "_")
         tr = f"tr{int(self.trust_region)}" + (f"-{self._tr_suffix().replace('=', '').replace(',', '_')}" if self._tr_suffix() else "")
         return f"{base}__{tr}" + (f"__{self.tag}" if self.tag else "")
 

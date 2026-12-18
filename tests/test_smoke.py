@@ -168,7 +168,8 @@ def test_tabpfn_bar_ei_matches_analytic_gaussian():
 
 
 # ------------------------------------------------------------------ new problems
-FUNCS = [("Ackley", 3, 5), ("Levy", 3, 5), ("Rosenbrock", 3, 5), ("Branin", 1, 1), ("Hartmann", 3, 3), ("Hartmann", 1, 2)]
+FUNCS = [("Ackley", 3, 5), ("Levy", 3, 5), ("Rosenbrock", 3, 5), ("Branin", 1, 1), ("Hartmann", 3, 3), ("Hartmann", 1, 2),
+         ("Rastrigin", 3, 5), ("Powell", 3, 5), ("DixonPrice", 3, 5), ("Michalewicz", 3, 5), ("StyblinskiTang", 3, 5)]
 
 
 def _mk(name, cont, cat, levels=11, **kw):
@@ -204,6 +205,21 @@ def test_known_optimal_values():
     b = _mk("Branin", 2, 0, perm="none"); assert abs(b._f(np.array([[9.42478, 2.475]]))[0] - 0.397887) < 1e-5
 
 
+def test_known_optimal_values_extra_functions():
+    assert abs(_mk("Rastrigin", 3, 5).f_opt) < 1e-12 and abs(_mk("Powell", 3, 5, transform="none").f_opt) < 1e-12
+    assert abs(_mk("DixonPrice", 3, 5, transform="none").f_opt) < 1e-12
+    st = _mk("StyblinskiTang", 3, 5)
+    assert abs(st.f_opt / 8 + 39.1661657) < 1e-6                          # per-dimension minimum -39.16616570
+    assert abs(_mk("Michalewicz", 3, 2).f_opt - (-4.687658)) < 1e-5        # literature value, d = 5
+    assert abs(_mk("Michalewicz", 5, 5).f_opt - (-9.66015)) < 1e-4         # literature value, d = 10
+    # Styblinski-Tang: default window (h = 6.5) keeps the second minimum x = 2.7468, h = 5 would cut it off
+    assert st.u_star[0] - st.scale < 2.7468 < st.u_star[0] + st.scale
+    st5 = _mk("StyblinskiTang", 3, 5, scale=5.0)
+    assert not (st5.u_star[0] - st5.scale < 2.7468 < st5.u_star[0] + st5.scale)
+    assert _mk("Powell", 3, 5).transform == "log1p" and _mk("DixonPrice", 3, 5).transform == "log1p"
+    assert _mk("Rastrigin", 3, 5).transform == "none" and _mk("Michalewicz", 3, 5).transform == "none"
+
+
 def test_ackley_refactor_matches_original_formula():
     rng = np.random.default_rng(5)
     for scale in (2.0, 32.768):
@@ -215,7 +231,7 @@ def test_ackley_refactor_matches_original_formula():
 
 
 def test_dimension_and_level_validation():
-    for name, c, k in (("Branin", 2, 1), ("Hartmann", 2, 2), ("Levy", 1, 0)):
+    for name, c, k in (("Branin", 2, 1), ("Hartmann", 2, 2), ("Levy", 1, 0), ("Powell", 3, 4), ("DixonPrice", 1, 0)):
         try:
             _mk(name, c, k); assert False, (name, c, k)
         except ValueError:
@@ -241,6 +257,8 @@ def test_config_tags_and_defaults():
     assert t(name="Rosenbrock", cont=3, cat=5, levels=11) == "Rosenbrock_cont3_cat5_levels11_scale7.5_transformlog1p"
     assert t(name="Levy", cont=3, cat=5, levels=11, layout="interleaved").endswith("_layout-interleaved")
     assert t(name="Hartmann", cont=3, cat=3, levels=11, perm="none").endswith("_perm-none")
+    assert t(name="Powell", cont=3, cat=5, levels=11) == "Powell_cont3_cat5_levels11_scale4.5_transformlog1p"
+    assert t(name="StyblinskiTang", cont=3, cat=5, levels=11) == "StyblinskiTang_cont3_cat5_levels11_scale6.5"
 
 
 def test_every_function_runs_end_to_end():
@@ -261,6 +279,10 @@ def test_tr_kwargs_tags_and_validation():
     c = ExperimentConfig(surrogate="GP(O)", optimizer="SA", tr_kwargs=dict(succ_tol=3, fail_tol=8))
     assert c.method_tag() == "GP(O)__EI__SA__tr1-fail_tol8_succ_tol3"
     assert c.display_name() == "GP(O)+EI+SA+TR[fail_tol=8,succ_tol=3]"
+    o = ExperimentConfig(surrogate="GP(O)", optimizer="HC", optimizer_kwargs=dict(parallel=True, n_starts=5))
+    assert o.method_tag() == "GP(O)__EI__HC-n_starts5_parallelTrue__tr1"
+    assert o.display_name() == "GP(O)+EI+HC{n_starts=5,parallel=True}+TR"
+    assert ExperimentConfig(preset="CoCaBO", optimizer_kwargs=dict(parallel=True)).method_tag() == "CoCaBO__tr1"   # unused -> ignored
     off = ExperimentConfig(surrogate="GP(O)", optimizer="SA", trust_region=False, tr_kwargs=dict(fail_tol=8))
     assert off.method_tag() == "GP(O)__EI__SA__tr0" and off.display_name() == "GP(O)+EI+SA"           # ignored when TR is off
     for bad in (ExperimentConfig(tr_kwargs=dict(bogus=1)),
@@ -290,6 +312,35 @@ def test_compare_reports_tr_activity():
         assert either(act["GP(O)+EI+SA+TR"]) < 50 < either(act["GP(O)+EI+SA+TR[fail_tol=2]"]) or \
             either(act["GP(O)+EI+SA+TR"]) < either(act["GP(O)+EI+SA+TR[fail_tol=2]"])
         assert (prob.parent / f"{prob.name}_regret.png").exists()
+
+
+def test_srs_and_parallel_hc_budget_calls_and_trust_region():
+    from mixbo.acquisition import ExpectedImprovement
+    sp = SearchSpace(3, [7] * 5); rng = np.random.default_rng(0)
+    p = Ackley(3, 5, 7, perm="none"); X = sp.sample(60, rng); y = p(X)
+    gp = build("surrogate", "GP(O)", sp, np.random.default_rng(1), n_steps=10, n_restarts=1).fit(X, y, n_ref=20)
+    acq = ExpectedImprovement(); acq.update(gp, y.min())
+    for enabled in (True, False):
+        tr = TrustRegion(sp, np.random.default_rng(2), enabled=enabled); tr.begin_window(X, y)
+        if enabled:
+            tr.L_h, tr.L_x = 2, 0.5                              # a clearly restricted region
+        for name, kw, max_calls in (("SRS", {}, 4), ("HC", dict(parallel=True, n_starts=3), 14), ("HC", dict(parallel=False), 40)):
+            opt = build("optimizer", name, sp, np.random.default_rng(3), max_evals=500, **kw)
+            x = opt.optimize(acq, X, tr)
+            assert x.shape == (1, sp.dim) and tr.contains(x).all()
+            assert opt.n_evals <= 500 and 1 <= opt.n_calls <= max_calls, (name, kw, opt.n_calls, opt.n_evals)
+            assert not (np.all(X == x, axis=1)).any()               # never proposes an already observed point
+    # budget split of SRS: 40% stage 1, the rest over (top_k+1) survivors x rounds
+    o = build("optimizer", "SRS", sp, np.random.default_rng(0), max_evals=1000)
+    assert (o.n_candidates, o.n_local) == (400, 39)
+
+
+def test_srs_end_to_end_logs_few_calls():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        cfg = _small(optimizer="SRS", budget=16, n_init=8)
+        r = json.load(open(run(cfg, results_dir=d, verbose=False)[0]))
+        assert all(st["surrogate_calls"] <= 4 and st["acq_evals"] <= 150 for st in r["steps"])
 
 
 if __name__ == "__main__":
