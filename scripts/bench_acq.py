@@ -7,7 +7,7 @@ Each trial draws a random dataset, fits the surrogate once, and runs every optim
 (--acq-evals).  Reported per optimiser: predict() calls and evaluated points per BO iteration, wall time,
 and the EI of the chosen point relative to the best EI found by any optimiser in that trial
 (1.0 = best of all; 'near-best' = share of trials within 95% of the best).
-Optimiser spec: NAME or NAME:key=value,key=value   e.g.  GA:pop_size=200,elite=10
+Optimiser spec: NAME or NAME:key=value,key=value   e.g.  GA:pop_size=200,elite=10  or  SRS:max_evals=3000
 """
 import argparse
 import sys
@@ -63,7 +63,8 @@ def main():
         tr = TrustRegion(sp, r_tr, enabled=not a.no_tr); tr.begin_window(X, y)
         eis = []
         for (name, kw), lab in zip(specs, labels):
-            opt = build("optimizer", name, sp, np.random.default_rng(1000 + t), max_evals=a.acq_evals, **kw)
+            kw = dict(kw); budget = kw.pop("max_evals", a.acq_evals)      # per-optimiser budget override
+            opt = build("optimizer", name, sp, np.random.default_rng(1000 + t), max_evals=budget, **kw)
             t0 = time.perf_counter(); x = opt.optimize(acq, X, tr); dt = time.perf_counter() - t0
             ei = float(acq(x)[0]); eis.append(ei)
             s = stats[lab]; s["calls"].append(opt.n_calls); s["evals"].append(opt.n_evals); s["t"].append(dt); s["ei"].append(ei)
