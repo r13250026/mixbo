@@ -27,6 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mixbo import ExperimentConfig, ConfigError, run, validate, available  # noqa: E402
+from mixbo.loop import fmt_time  # noqa: E402
+from mixbo.runner import device_of  # noqa: E402
 
 COST_RANK = {"TabPFN": 4, "GP-Dict": 2, "GP-Trans": 1.5, "GP-Over": 1}      # slow tasks first (load balance)
 FIELDS = ["surrogate", "acq", "optimizer", "algorithm", "n_init", "budget", "acq_evals", "tag", "label"]
@@ -124,10 +126,10 @@ def _init_worker(threads):
     torch.set_num_threads(threads)
 
 
-def _task(cfg, seed, results_dir, verbose, print_every, overwrite):
+def _task(cfg, seed, results_dir, verbose, print_every, overwrite, prefix=""):
     t0 = time.perf_counter()
     try:
-        run(replace(cfg, seeds=[seed]), results_dir=results_dir, verbose=verbose, print_every=print_every, overwrite=overwrite)
+        run(replace(cfg, seeds=[seed]), results_dir=results_dir, verbose=verbose, print_every=print_every, overwrite=overwrite, prefix=prefix)
         return True, "", time.perf_counter() - t0
     except Exception:
         return False, traceback.format_exc(), time.perf_counter() - t0
@@ -141,12 +143,12 @@ def main():
     tasks, rows = [], []
     for cfg in cfgs:
         todo = [s for s in cfg.seeds if a.overwrite or not seed_path(cfg, s, a.results_dir).exists()]
-        rows.append((cfg.problem_tag(), cfg.display_name(), len(cfg.seeds) - len(todo), len(cfg.seeds)))
+        rows.append((cfg.problem_tag(), cfg.display_name(), len(cfg.seeds) - len(todo), len(cfg.seeds), device_of(cfg)))
         tasks += [(cfg, s) for s in todo]
     w = max(len(r[1]) for r in rows) + 2
-    print(f"{'problem':44s}{'method'.ljust(w)}{'done':>8s}")
-    for p, m, d, n in rows:
-        print(f"{p:44s}{m.ljust(w)}{f'{d}/{n}':>8s}")
+    print(f"{'problem':44s}{'method'.ljust(w)}{'device':10s}{'done':>8s}")
+    for p, m, d, n, dev in rows:
+        print(f"{p:44s}{m.ljust(w)}{dev:10s}{f'{d}/{n}':>8s}")
     print(f"\n{len(tasks)} tasks left of {sum(r[3] for r in rows)}  ({len(cfgs)} experiments)")
     if a.dry_run or not tasks:
         return
@@ -157,9 +159,10 @@ def main():
 
     def report(k, cfg, seed, ok, msg, dt):
         nonlocal n_fail
-        tag = f"[{k}/{len(tasks)}] {cfg.problem['name']} | {cfg.display_name()} | seed {seed}"
+        tag = f"[{k}/{len(tasks)}] seed {seed} | {cfg.problem_title('short')} | {cfg.display_name()}"
         if ok:
-            print(f"{tag}  done in {dt / 60:.1f} min", flush=True)
+            if a.jobs > 1 or a.print_every <= 0:      # otherwise the progress table already ends with a "done" line
+                print(f"{tag}   done in {fmt_time(dt)}", flush=True)
         else:
             n_fail += 1
             print(f"{tag}  FAILED (see {fail_log})", flush=True)
@@ -169,7 +172,8 @@ def main():
     try:
         if a.jobs <= 1:
             for k, (cfg, s) in enumerate(tasks, 1):
-                report(k, cfg, s, *_task(cfg, s, a.results_dir, a.print_every > 0, a.print_every, a.overwrite))
+                report(k, cfg, s, *_task(cfg, s, a.results_dir, a.print_every > 0, a.print_every, a.overwrite,
+                                           f"[{k}/{len(tasks)}] "))
         else:
             threads = max(1, (os.cpu_count() or 1) // a.jobs)
             with ProcessPoolExecutor(a.jobs, mp_context=mp.get_context("spawn"), initializer=_init_worker,
@@ -181,7 +185,7 @@ def main():
     except KeyboardInterrupt:
         print("\ninterrupted: finished seeds are saved, re-run the same command to continue", flush=True)
         sys.exit(130)
-    print(f"\nfinished in {(time.perf_counter() - t_start) / 60:.1f} min, {n_fail} failed task(s)")
+    print(f"\nfinished in {fmt_time(time.perf_counter() - t_start)}, {n_fail} failed task(s)")
     sys.exit(1 if n_fail else 0)
 
 

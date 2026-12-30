@@ -11,7 +11,7 @@ EI is then computed in closed form with ``criterion.ei(logits, best_f, maximize=
 * y is passed unstandardised (TabPFN z-normalises internally), so ``n_ref`` is ignored.
 * cat_encoding: "native" (default; raw index + ``categorical_features_indices``) | "onehot" | "ordinal" (index/(L-1)).
 
-API checked against the tabpfn 10.4.0 source (predict output keys, criterion.mean/variance/ei), but NOT run with
+API checked against the tabpfn 10.5.0 source (predict output keys, criterion.mean/variance/ei), but NOT run with
 real model weights in the development sandbox.  Needs the full ``tabpfn`` package, not tabpfn-client.
 """
 from __future__ import annotations
@@ -33,6 +33,15 @@ class TabPFNSurrogate(Surrogate):
         self.ei_mode, self.cat_encoding = ei_mode, cat_encoding
         self.device, self.n_estimators, self.kw = device, n_estimators, kw
         self.model, self._const = None, None
+
+    @classmethod
+    def resolve_device(cls, device="auto", **kw) -> str:
+        """Same choice as TabPFN itself: "auto" = CUDA, then MPS, then CPU."""
+        try:
+            from tabpfn.utils import infer_devices
+        except ImportError:
+            return str(device)
+        return ",".join(str(d) for d in infer_devices(device))
 
     # ---- encoding ------------------------------------------------------
     def _encode(self, X):

@@ -11,6 +11,11 @@ class Surrogate(ABC):
     def __init__(self, space, rng: np.random.Generator, **kw):
         self.space, self.rng = space, rng
 
+    @classmethod
+    def resolve_device(cls, **kw) -> str:
+        """Device this surrogate runs on for the given options ("cpu", "mps", "cuda:0")."""
+        return "cpu"
+
     @abstractmethod
     def fit(self, X: np.ndarray, y: np.ndarray, n_ref: int | None = None):
         """n_ref: standardise y with the mean/std of the first n_ref points (the window's init points)."""

@@ -25,6 +25,7 @@ from matplotlib.ticker import FuncFormatter, NullFormatter
 from scipy import stats
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mixbo.config import ExperimentConfig  # noqa: E402
 from mixbo.problems import problem_defaults  # noqa: E402
 
 
@@ -163,6 +164,47 @@ def header(rep, M, H, prob_dir):
 
 
 # ----------------------------------------------------------------------------- one problem
+# Okabe-Ito colours (colour-blind safe): every method keeps its colour whatever is filtered out
+STYLE = {"TabPFN": ("#D55E00", "o"), "GP-Trans": ("#0072B2", "s"), "GP-Dict": ("#009E73", "^"),
+         "GP-Over": ("#E69F00", "D"), "CoCaBO": ("#CC79A7", "v"), "Random": ("#555555", "X")}
+SPARE = [("#56B4E9", "P")]
+
+
+def load_cfg(d):
+    return ExperimentConfig(**json.load(open(d / "config.json"))["config"])
+
+
+def assign_styles(prob_dir, dirs):
+    """{method folder name: (colour, marker, linestyle)}.  Based on all methods of the problem, so that filters do not
+    change colours.  Variants of a surrogate (ablations) take spare colours, then unused ones, then dashed lines."""
+    names = {d.name for d in prob_dir.iterdir() if d.is_dir() and is_method_dir(d)} | {d.name for d in dirs}
+    out, rest = {}, []
+    for n in sorted(names, key=lambda n: (len(n), n)):
+        key = next((k for k in STYLE if n.startswith(k)), None)
+        if key and STYLE[key] not in [v[:2] for v in out.values()]:
+            out[n] = (*STYLE[key], "-")
+        else:
+            rest.append(n)
+    used = [v[:2] for v in out.values()]
+    every = list(STYLE.values()) + SPARE
+    free = SPARE + [s for s in STYLE.values() if s not in used]
+    pool = [(*s, "-") for s in free] + [(*s, ls) for ls in ("--", ":", "-.") for s in every]
+    out.update({n: pool[i % len(pool)] for i, n in enumerate(rest)})
+    return out
+
+
+def legend_names(M):
+    """-> (names, legend title).  'GP-Trans' instead of 'GP-Trans+HC+EI' if all surrogates share the same search."""
+    cfgs = [load_cfg(m["dir"]) for m in M]
+    custom = any(m["name"] != c.display_name() for m, c in zip(M, cfgs))
+    search = {c.search_name() for c in cfgs if c.algorithm == "ModularBO"}
+    short = [c.short_name() for c in cfgs]
+    if custom or len(search) != 1 or len(set(short)) < len(short):
+        return [m["name"] for m in M], None
+    others = [c.short_name() for c in cfgs if c.algorithm != "ModularBO"]
+    return short, search.pop().replace("+", " + ") + (f"  (except {', '.join(others)})" if others else "")
+
+
 def report_problem(prob_dir, dirs, a, fig_dir):
     rep = Report()
     M = [load_method(d) for d in dirs]
@@ -252,22 +294,26 @@ def report_problem(prob_dir, dirs, a, fig_dir):
     # ---- regret plot (mean +- SE, log axis)
     fig, ax = plt.subplots(figsize=(8.5, 5.4))
     x = np.arange(1, H + 1)
+    styles = assign_styles(prob_dir, dirs)
+    labels, legend_title = legend_names(M)
     for i, m in enumerate(M):
         mean = np.maximum(m["R"].mean(0), 1e-12)
         se = m["R"].std(0, ddof=1) / np.sqrt(len(m["R"])) if len(m["R"]) > 1 else np.zeros(H)
-        col = plt.get_cmap("tab10")(i % 10)
-        ax.plot(x, mean, color=col, lw=1.8, label=f"{m['name']} (n={len(m['seeds'])})")
+        col, mk, ls = styles[m["dir"].name]
+        gap = max(1, H // 10)
+        ax.plot(x, mean, color=col, lw=1.8, ls=ls, marker=mk, ms=5, markevery=(i * gap // max(1, len(M)), gap),
+                label=f"{labels[i]} (n={len(m['seeds'])})")
         ax.fill_between(x, np.maximum(mean - se, 1e-3 * mean), mean + se, color=col, alpha=0.18, lw=0)
     ax.set_yscale("log")
     ax.set_xlabel("evaluations (incl. initial design)")
     ax.set_ylabel("regret  (best so far − f*)")
-    ax.set_title(prob_dir.name, fontsize=10)
+    ax.set_title(load_cfg(M[0]["dir"]).problem_title(a.title), fontsize=11)
     ax.grid(alpha=0.3, which="both")
     plain = FuncFormatter(lambda v, _: f"{v:g}")
     ax.yaxis.set_major_formatter(plain)
     lo, hi = ax.get_ylim()
     ax.yaxis.set_minor_formatter(plain if hi / lo < 10 else NullFormatter())
-    ax.legend(fontsize=8)
+    ax.legend(fontsize=8, title=legend_title, title_fontsize=8)
     fig.tight_layout()
     stem = fig_stem(prob_dir, dirs)
     png = Path(a.out) if (a.out and not a.multi) else fig_dir / f"{stem}.png"
@@ -336,6 +382,8 @@ def main():
     ap.add_argument("--boot-seed", type=int, default=0)
     ap.add_argument("--figures-dir", help="default: <project>/figures (next to the results folder)")
     ap.add_argument("--out", help="figure path (single problem only)")
+    ap.add_argument("--title", choices=["long", "short"], default="long",
+                    help="figure title: long = 'Ackley (8D: 3 cont. + 5 cat.)', short = 'Ackley (c3k5)'")
     ap.add_argument("--dpi", type=int, default=300)
     a = ap.parse_args()
 

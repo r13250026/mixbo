@@ -31,7 +31,7 @@ def _jsonable(o):
 
 
 def _atomic_write_json(path: Path, obj):
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")     # per process: parallel seeds share config.json
     with open(tmp, "w") as f:
         json.dump(_jsonable(obj), f)
     os.replace(tmp, path)
@@ -52,7 +52,15 @@ def _env_info() -> dict:
     return info
 
 
-def build_loop(cfg: ExperimentConfig, seed: int, verbose=False, print_every=10) -> BOLoop:
+def device_of(cfg: ExperimentConfig) -> str:
+    """Device of the surrogate: "cpu", "mps", "cuda:0"."""
+    if cfg.algorithm == "Random":
+        return "cpu"
+    name = "GP-Over" if cfg.algorithm == "CoCaBO" else cfg.surrogate
+    return get_class("surrogate", name).resolve_device(**cfg.surrogate_kwargs)
+
+
+def build_loop(cfg: ExperimentConfig, seed: int, verbose=False, print_every=10, prefix="") -> BOLoop:
     """Same seed -> same problem instance and same initial design for every method."""
     ss = np.random.SeedSequence(seed)
     c_init, c_prob, c_sur, c_opt, c_tr = [np.random.default_rng(s) for s in ss.spawn(5)]
@@ -73,7 +81,7 @@ def build_loop(cfg: ExperimentConfig, seed: int, verbose=False, print_every=10) 
         opt = build("optimizer", cfg.optimizer, space, c_opt, max_evals=cfg.acq_evals, **cfg.optimizer_kwargs)
         alg = ModularBO(surrogate, build("acquisition", cfg.acq), opt)
     loop = BOLoop(problem, alg, tr, X_init, cfg.total_budget, verbose=verbose, print_every=print_every,
-                  tag=f"{cfg.problem['name']} | {cfg.display_name()} | seed {seed}")
+                  seed=seed, header=f"{prefix}seed {seed} | {cfg.problem_title('short')} | {cfg.display_name()} | {device_of(cfg)}")
     loop.surrogate = surrogate
     return loop
 
@@ -104,7 +112,7 @@ def validate(cfg: ExperimentConfig) -> None:
         raise ConfigError(str(e)) from e
 
 
-def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=True, print_every=10) -> list:
+def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=True, print_every=10, prefix="") -> list:
     validate(cfg)
     out_dir = Path(results_dir) / cfg.problem_tag() / cfg.method_tag()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -124,9 +132,9 @@ def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=T
             if verbose:
                 print(f"[skip] {path} exists")
             continue
-        loop = build_loop(cfg, seed, verbose=verbose, print_every=print_every)
+        loop = build_loop(cfg, seed, verbose=verbose, print_every=print_every, prefix=prefix)
         res = loop.run()
-        res.update(seed=seed, display_name=cfg.display_name(), problem=loop.problem.info(),
+        res.update(seed=seed, device=device_of(cfg), display_name=cfg.display_name(), problem=loop.problem.info(),
                    f_opt=loop.problem.f_opt)
         _atomic_write_json(path, res)
     return paths

@@ -42,6 +42,13 @@ Per problem: header, overview (n, final regret mean / median / SE / SD, AUC, tim
 (mean (median)), tests on the final regret with the seeds shared by all methods (Friedman over methods, Wilcoxon signed-rank against the reference,
 Holm-corrected; `--ci` adds a bootstrap CI).  Several problems: across-problem Friedman / Wilcoxon / Holm on the median final regret (blocks = problems;
 about 10 problems are needed for useful power).  Hidden unless asked: `--thresholds`, `--tr-report`.  Figures and the text report: `figures/`.
+
+Figures use Okabe-Ito colours (colour-blind safe); every method keeps its colour and marker when others are filtered out.  If all
+surrogates share optimizer, acquisition and TR setting, the legend shows only the surrogate (`GP-Trans`) and names the shared part in
+its title; otherwise full names.  `--title short` gives `Ackley (c3k5)` instead of `Ackley (8D: 3 cont. + 5 cat.)`.
+
+`run.py` prints the device of every method (also stored as `device` in each seed file): the GPs run on CPU in float64, TabPFN picks
+CUDA, then MPS, then CPU (`--surrogate-kwargs '{"device": "cpu"}'` to force it).  Do not compare run times across devices.
 Filters: `--methods`, `--exclude`, `--baseline`.
 
 ## Test problems
@@ -61,7 +68,7 @@ Branin needs cont+cat = 2, Hartmann 3 or 6, Powell a multiple of 4.
 * HC: batched steepest ascent over all one-flip neighbours with gradient-free continuous steps (papers: first-improvement / gradient step).
 * Trust region: random restart only (no UCB restart); L_h0 = 0.8 * n_cat is inferred; success threshold 1e-3 relative.
 * GP-Trans ell in [0.01, 20] and GP-Dict lengthscales in [0.05, 100] are our choice.  Kernel mixing differs between the papers (mix vs product).
-* TabPFN: API checked against the tabpfn 10.4.0 source, optimiser choice benchmarked with one-hot columns; re-check with native columns.
+* TabPFN: API checked against the tabpfn 10.5.0 source, optimiser choice benchmarked with one-hot columns; re-check with native columns.
 * The Dict dictionary is not saved in the result files.
 
 ## Credits

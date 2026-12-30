@@ -366,6 +366,50 @@ def test_compare_report_figures_filters_and_across_problems():
         assert _cli(script, res, "--methods", "nonexistent").returncode != 0 and _cli(script, res, "--baseline", "nonexistent").returncode != 0
 
 
+def _write_many(path):
+    from mixbo.runner import _atomic_write_json
+    for _ in range(300):
+        _atomic_write_json(Path(path), dict(a=list(range(200))))
+
+
+def test_parallel_writers_do_not_collide():
+    import multiprocessing as mp
+    with tempfile.TemporaryDirectory() as d:
+        ps = [mp.get_context("spawn").Process(target=_write_many, args=(d + "/config.json",)) for _ in range(4)]
+        [p.start() for p in ps]; [p.join() for p in ps]
+        assert all(p.exitcode == 0 for p in ps) and [f.name for f in Path(d).iterdir()] == ["config.json"]
+
+
+def test_titles_legend_styles_and_progress():
+    cm = _load_compare()
+    c = _small(surrogate="GP-Trans", optimizer="HC", problem=dict(name="Ackley", cont=3, cat=5, levels=11)); c.resolve()
+    assert c.problem_title() == "Ackley (8D: 3 cont. + 5 cat.)" and c.problem_title("short") == "Ackley (c3k5)"
+    c2 = _small(problem=dict(name="Levy", cont=0, cat=5, levels=11, scale=5.0)); c2.resolve()
+    assert c2.problem_title() == "Levy (5D: 5 cat., scale 5)"
+    methods = [dict(surrogate="GP-Trans"), dict(surrogate="GP-Over"), dict(surrogate="GP-Over", optimizer="SA"),
+               dict(surrogate="GP-Over", trust_region=True), dict(algorithm="CoCaBO"), dict(algorithm="Random")]
+    fast = dict(n_init=6, budget=10, acq_evals=60)
+    with tempfile.TemporaryDirectory() as d:
+        for kw in methods:
+            sk = {} if kw.get("algorithm") == "Random" else dict(surrogate_kwargs=dict(n_steps=5, n_restarts=1))
+            run(_small(**{**fast, "seeds": "1", **sk, **kw}), results_dir=d, verbose=False)
+        prob = next(p for p in Path(d).iterdir() if p.is_dir())
+        dirs = sorted(p for p in prob.iterdir())
+        sty = cm.assign_styles(prob, dirs)
+        assert len(set(sty.values())) == len(methods)                                   # all distinguishable
+        assert all(cm.assign_styles(prob, [q])[q.name] == sty[q.name] for q in dirs)    # filters keep the colours
+        assert sty["Random"] == ("#555555", "X", "-")
+        load = lambda f: [cm.load_method(q) for q in dirs if f(q.name)]
+        names, title = cm.legend_names(load(lambda n: "SA" not in n and "__tr" not in n))
+        assert any(n.startswith("GP-Trans") and "+HC" not in n for n in names) and title.startswith("HC + EI  (except")
+        names, title = cm.legend_names(load(lambda n: True))                            # ablation -> full names
+        assert title is None and any("+SA+EI" in n for n in names)
+        assert json.load(open(next(dirs[0].glob("seed_*.json"))))["device"] == "cpu"
+        cfgp = Path(d) / "one.json"; cfgp.write_text(json.dumps({"surrogate": "GP-Over", **fast, "seeds": "3", "surrogate_kwargs": dict(n_steps=5, n_restarts=1)}))
+        out = _cli(ROOT / "scripts" / "run.py", cfgp, "--results-dir", d + "/x", "--print-every", "2").stdout
+        assert "[1/1] seed 3 | Ackley (c3k5) | GP-Over" in out and "| cpu" in out and "    3      8/10" in out and "seed 3 done" in out, out
+
+
 if __name__ == "__main__":
     import time
     import traceback

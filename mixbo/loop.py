@@ -5,6 +5,13 @@ import time
 import numpy as np
 
 
+def fmt_time(seconds) -> str:
+    """0:07, 12:30, 1:02:03"""
+    s = int(round(seconds))
+    h, m, s = s // 3600, s % 3600 // 60, s % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
 class BOLoop:
     """Sequential (q=1) BO loop with TR windows.
 
@@ -12,12 +19,26 @@ class BOLoop:
     * The surrogate only sees the data of the current TR window (since the last restart).
     """
 
-    def __init__(self, problem, algorithm, tr, X_init, budget, verbose=False, print_every=10, tag=""):
+    def __init__(self, problem, algorithm, tr, X_init, budget, verbose=False, print_every=10, header="", seed=""):
         self.problem, self.algorithm, self.tr = problem, algorithm, tr
         self.X_init, self.budget, self.verbose = np.asarray(X_init, float), int(budget), verbose
-        self.print_every, self.tag = int(print_every), tag
+        self.print_every, self.header, self.seed = int(print_every), header, str(seed)
+
+    def _print_header(self):
+        print(f"\n{self.header}\n{'seed':>5s}{'eval':>10s}{'best':>11s}{'elapsed':>10s}{'ETA':>10s}"
+              + (f"{'TR L_h':>9s}{'TR L_x':>8s}{'restarts':>10s}" if self.tr.enabled else ""), flush=True)
+
+    def _print_row(self, y, elapsed, eta):
+        row = f"{self.seed:>5s}{f'{len(y)}/{self.budget}':>10s}{y.min():11.4g}{fmt_time(elapsed):>10s}{fmt_time(eta):>10s}"
+        if self.tr.enabled:
+            st = self.tr.state()
+            row += f"{st['L_h']:>9}{st['L_x']:8.2f}{st['restarts']:10d}"
+        print(row, flush=True)
 
     def run(self) -> dict:
+        show = self.verbose and self.print_every > 0
+        if show:
+            self._print_header()
         t_start = time.perf_counter()
         problem, alg, tr = self.problem, self.algorithm, self.tr
         n_init = len(self.X_init)
@@ -48,13 +69,10 @@ class BOLoop:
             steps.append(dict(eval_idx=len(y), y=y_new, best_so_far=float(y.min()),
                               step_time=time.perf_counter() - t0, window_start=ws,
                               tr=tr.state(), **alg.stats()))
-            if self.verbose and self.print_every > 0 and len(steps) % self.print_every == 0:
+            if show and len(steps) % self.print_every == 0:
                 el = time.perf_counter() - t_start
-                eta = el / len(steps) * (self.budget - len(y))
-                msg = f"[{self.tag}] eval {len(y):4d}/{self.budget}  best {y.min():.4g}  ({el / 60:.1f} min, ETA {eta / 60:.0f} min)"
-                if tr.enabled:
-                    st = tr.state()
-                    msg += f"   TR h={st['L_h']} x={st['L_x']:.2f}" + (f" restarts={st['restarts']}" if st["restarts"] else "")
-                print(msg, flush=True)
+                self._print_row(y, el, el / len(steps) * (self.budget - len(y)))
+        if show:
+            print(f"seed {self.seed} done   best {y.min():.4g}   time {fmt_time(time.perf_counter() - t_start)}", flush=True)
         return dict(X=X, y=y, phase=phase, best_so_far=np.minimum.accumulate(y),
                     steps=steps, n_restarts=tr.n_restarts, total_time=time.perf_counter() - t_start)

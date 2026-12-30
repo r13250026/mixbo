@@ -151,6 +151,27 @@ class ExperimentConfig:
         ol, ok = self._optimizer_parts()
         return f"{sl}{'{' + _label(sk) + '}' if sk else ''}+{ol}{'{' + _label(ok) + '}' if ok else ''}+{self.acq}" + tr
 
+    def problem_title(self, style="long") -> str:
+        """For figures: 'Ackley (8D: 3 cont. + 5 cat.)'; short: 'Ackley (c3k5)'.  Non-default scale etc. are appended."""
+        p = self.problem
+        c, k = int(p.get("cont", 0)), int(p.get("cat", 0))
+        dims = f"c{c}k{k}" if style == "short" else \
+            f"{c + k}D: " + " + ".join(t for t in (f"{c} cont." if c else "", f"{k} cat." if k else "") if t)
+        d = {"perm": "seed", "layout": "cat_first", "transform": "none", **problem_defaults(p["name"])}
+        extra = [f"{q} {_fmt(p[q])}" for q in ("scale", "transform", "perm", "layout") if q in p and p[q] != d.get(q)]
+        return f"{p['name']} ({', '.join([dims] + extra)})"
+
+    def short_name(self) -> str:
+        """Legend label when optimizer, acquisition and TR are the same for all methods: just the surrogate."""
+        if self.label or self.algorithm != "ModularBO":
+            return self.display_name()
+        sl, sk = self._surrogate_parts()
+        return sl + ("{" + _label(sk) + "}" if sk else "")
+
+    def search_name(self) -> str:
+        """The part that short_name() leaves out, e.g. 'HC+EI' or 'HC+EI+TR'."""
+        return self.display_name()[len(self.short_name()) + 1:] if self.algorithm == "ModularBO" and not self.label else ""
+
     def problem_tag(self) -> str:
         """Problem folder; values equal to the defaults are omitted (Ackley_cont3_cat5_levels11)."""
         p = dict(self.problem)
