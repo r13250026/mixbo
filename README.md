@@ -52,10 +52,14 @@ CUDA, then MPS, then CPU (`--surrogate-kwargs '{"device": "cpu"}'` to force it).
 Filters: `--methods`, `--exclude`, `--baseline`.
 
 ## Test problems
-`--problem Ackley | Levy | Rosenbrock | Branin | Hartmann | Rastrigin | Powell | DixonPrice | Michalewicz | StyblinskiTang`.  The function is evaluated on a
+`--problem Ackley | Levy | Rosenbrock | Branin | Hartmann | Rastrigin | Powell | DixonPrice | Michalewicz | StyblinskiTang | Func2C | Func3C`.  Except for Func2C / Func3C the function is evaluated on a
 window centred at its optimum (continuous x in [0,1] -> u* + 2h(x-0.5); categorical level m -> u* + 2h(m/(L-1)-0.5), `levels` odd), h = `--scale`
 (default: half the standard domain width, StyblinskiTang 6.5).  `--perm`, `--layout`, `--transform none|log1p` (log1p default for Rosenbrock, Powell, DixonPrice).
 Branin needs cont+cat = 2, Hartmann 3 or 6, Powell a multiple of 4.
+
+`Func2C` (2 continuous + 2 categorical with 3 and 5 options) and `Func3C` (+ a third one with 4 options) are CoCaBO's Func-2C / Func-3C: every category
+selects a function (Rosenbrock, six-hump camel, Beale) that is added to the sum, so the categories have no order.  Formulas and constants follow the
+authors' code, without its 1e-6 noise.  The variables are fixed: leave `cont` / `cat` / `levels` out (`--problem Func2C`, `{"name": "Func2C"}`).
 
 ## Optimiser notes
 * TabPFN cost is dominated by the number of `predict()` calls (the training set is re-processed on every call): about 2.6 s per call + 5.5 ms per point

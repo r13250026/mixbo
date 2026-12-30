@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mixbo import build, available  # noqa: E402
 from mixbo.acquisition import ExpectedImprovement  # noqa: E402
 from mixbo.trust_region import TrustRegion  # noqa: E402
+from mixbo.problems import fixed_dims  # noqa: E402
 
 
 def parse_spec(s):
@@ -55,7 +56,8 @@ def main():
     rel_rows, skipped = [], 0
     for t in range(a.trials):
         ss = np.random.SeedSequence([a.seed, t]); r_prob, r_data, r_sur, r_tr = [np.random.default_rng(s) for s in ss.spawn(4)]
-        prob = build("problem", a.problem, cont=a.cont, cat=a.cat, levels=a.levels, rng=r_prob)
+        dims = fixed_dims(a.problem) or dict(cont=a.cont, cat=a.cat, levels=a.levels)
+        prob = build("problem", a.problem, **dims, rng=r_prob)
         sp = prob.space
         X = sp.sample(a.n_train, r_data); y = prob(X)
         sur = build("surrogate", a.surrogate, sp, r_sur, **sk).fit(X, y, n_ref=min(20, len(y)))
@@ -73,7 +75,7 @@ def main():
         else:
             rel_rows.append([e / max(eis) for e in eis])
     rel = np.array(rel_rows)
-    print(f"\nsurrogate {a.surrogate} | problem {a.problem} c{a.cont}/k{a.cat}/L{a.levels} | n_train {a.n_train} | "
+    print(f"\nsurrogate {a.surrogate} | problem {a.problem} c{dims['cont']}/k{dims['cat']}/L{dims['levels']} | n_train {a.n_train} | "
           f"{'TR on' if a.tr else 'no TR'} | budget {a.acq_evals} | {a.trials} trials"
           + (f" ({skipped} skipped: EI = 0 for every optimiser)" if skipped else ""))
     print(f"{'optimiser':28s}{'calls':>7s}{'points':>8s}{'time [s]':>10s}{'rel. EI':>9s}{'near-best':>11s}{'best':>6s}")

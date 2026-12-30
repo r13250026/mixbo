@@ -1,6 +1,6 @@
 """Synthetic test problems (minimisation).
 
-All mixed problems share one construction (``MixedFunction``): a base function f(u) on R^d is evaluated on a
+Func2C / Func3C (CoCaBO) have genuinely categorical variables, see ``FuncC``.  All other problems share one construction (``MixedFunction``): a base function f(u) on R^d is evaluated on a
 window that is centred at its global optimum u*,
     continuous x in [0,1]                -> u = u* + 2h (x - 0.5)                      (optimum at x = 0.5)
     categorical label -> level m (perm)  -> u = u* + 2h (m/(L-1) - 0.5)                (two-sided symmetric grid)
@@ -16,9 +16,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from functools import lru_cache
+from itertools import product
 
 import numpy as np
-from scipy.optimize import minimize_scalar
+from scipy.optimize import minimize, minimize_scalar
 
 from .registry import register, _REGISTRY
 from .space import SearchSpace
@@ -328,8 +329,118 @@ class StyblinskiTang(MixedFunction):
         return 0.5 * (U ** 4 - 16.0 * U ** 2 + 5.0 * U).sum(1)
 
 
+# ---- CoCaBO's Func-2C / Func-3C: the categories select which functions are added up ----------------------------
+def _ros(U):
+    return (100.0 * (U[:, 1] - U[:, 0] ** 2) ** 2 + (U[:, 0] - 1.0) ** 2) / 300.0
+
+
+def _cam(U):
+    a, b = U[:, 0], U[:, 1]
+    return ((4.0 - 2.1 * a ** 2 + a ** 4 / 3.0) * a ** 2 + a * b + (-4.0 + 4.0 * b ** 2) * b ** 2) / 10.0
+
+
+def _bea(U):
+    a, b = U[:, 0], U[:, 1]
+    return ((1.5 - a + a * b) ** 2 + (2.25 - a + a * b ** 2) ** 2 + (2.625 - a + a * b ** 3) ** 2) / 50.0
+
+
+# per categorical variable: the options, each a (weight, function) term
+_FUNC_TERMS = [
+    [(1, _ros), (1, _cam), (1, _bea)],
+    [(1, _ros), (1, _cam), (1, _bea), (1, _bea), (1, _bea)],           # three identical options, as in the paper
+    [(5, _cam), (2, _ros), (2, _bea), (3, _bea)],
+]
+
+
+def _func_c_value(options, U):
+    return sum(w * f(U) for w, f in (_FUNC_TERMS[j][o] for j, o in enumerate(options)))
+
+
+@lru_cache(maxsize=None)
+def _func_c_optimum(n_cat: int):
+    """(f*, options, u*): every combination of options is minimised over [-2,2]^2 (grid + local refinement)."""
+    g = np.linspace(-2.0, 2.0, 201)
+    G = np.array(np.meshgrid(g, g)).reshape(2, -1).T
+    best = (np.inf, None, None)
+    for o in product(*[range(len(t)) for t in _FUNC_TERMS[:n_cat]]):
+        for u0 in G[np.argsort(_func_c_value(o, G))[:3]]:
+            r = minimize(lambda u: float(_func_c_value(o, u[None])[0]), u0, method="L-BFGS-B",
+                         bounds=[(-2.0, 2.0)] * 2, options=dict(ftol=1e-15, gtol=1e-10))
+            if r.fun < best[0] - 1e-12:
+                best = (float(r.fun), o, tuple(float(v) for v in r.x))
+    return best
+
+
+class FuncC(Problem):
+    """f(x, h) = sum_j term_j[h_j](u),  u = 4x - 2 in [-2,2]^2  (paper: x in [-1,1]^2, doubled inside the function).
+
+    Same functions, scaling constants and options as the authors' code (github.com/rubinxin/CoCaBO_code), without its
+    1e-6 observation noise.  Dimensions and levels are fixed; there is no window, scale, transform or layout.
+    perm: "seed" (default) | "fixed" | "none" (authors' option order); shuffles the option labels only."""
+    CONT, LEVELS, TITLE = 2, (), "?"
+
+    def __init__(self, cont=None, cat=None, levels=None, perm="seed", perm_seed=0, rng=None):
+        L = list(self.LEVELS)
+        for key, got, want in (("cont", cont, self.CONT), ("cat", cat, len(L)), ("levels", levels, L)):
+            if got is not None and (list(got) if isinstance(got, (list, tuple)) else got) != want:
+                raise ValueError(f"{self.TITLE} has fixed variables (cont {self.CONT}, cat {len(L)}, levels {L}); "
+                                 f"got {key}={got}. Leave cont / cat / levels out.")
+        self.name, self.perm_mode = self.TITLE, perm
+        self.space = SearchSpace(self.CONT, L)
+        if perm == "none":
+            self.perms = [np.arange(n) for n in L]
+        elif perm in ("fixed", "seed"):
+            r = np.random.default_rng(perm_seed) if perm == "fixed" else rng
+            if r is None:
+                raise ValueError("perm='seed' needs rng")
+            self.perms = [r.permutation(n) for n in L]                     # label -> option
+        else:
+            raise ValueError(f"unknown perm mode {perm}")
+        self.f_opt, self._opt_options, self._opt_u = _func_c_optimum(len(L))
+
+    def __call__(self, X):
+        C, H = self.space.split(X)
+        U = 4.0 * C - 2.0
+        y = np.zeros(len(U))
+        for j, terms in enumerate(_FUNC_TERMS[: len(self.perms)]):
+            opt = self.perms[j][H[:, j]]
+            for o, (w, f) in enumerate(terms):
+                m = opt == o
+                if m.any():
+                    y[m] += w * f(U[m])
+        return y
+
+    def optimum_x(self) -> np.ndarray:
+        labels = [int(np.where(p == o)[0][0]) for p, o in zip(self.perms, self._opt_options)]
+        return np.array([(u + 2.0) / 4.0 for u in self._opt_u] + labels, dtype=float)
+
+    def info(self):
+        return dict(function=self.name, perm_mode=self.perm_mode, perms=[p.tolist() for p in self.perms],
+                    optimum_x=self.optimum_x().tolist(), f_opt=self.f_opt)
+
+
+@register("problem", "Func2C")
+class Func2C(FuncC):
+    """2 continuous + 2 categorical variables with 3 and 5 options."""
+    LEVELS, TITLE = (3, 5), "Func-2C"
+
+
+@register("problem", "Func3C")
+class Func3C(FuncC):
+    """2 continuous + 3 categorical variables with 3, 5 and 4 options."""
+    LEVELS, TITLE = (3, 5, 4), "Func-3C"
+
+
+def fixed_dims(name: str) -> dict:
+    """{cont, cat, levels} of problems whose variables cannot be chosen, else {}."""
+    cls = _REGISTRY["problem"][name]
+    return dict(cont=cls.CONT, cat=len(cls.LEVELS), levels=list(cls.LEVELS)) if issubclass(cls, FuncC) else {}
+
+
 def problem_defaults(name: str) -> dict:
     """Defaults that are written into ExperimentConfig.problem (so config.json / folder name record them)."""
+    if fixed_dims(name):
+        return fixed_dims(name)
     cls = _REGISTRY["problem"][name]
     d = dict(scale=cls.DEFAULT_SCALE)
     if cls.DEFAULT_TRANSFORM != "none":

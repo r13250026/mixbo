@@ -233,9 +233,9 @@ def report_problem(prob_dir, dirs, a, fig_dir):
 
     cps = [c for c in a.checkpoints if c < H] + [H]
     rep("\n== regret at checkpoints: mean (median) ==")
-    rep(f"{'method'.ljust(w)}" + "".join(f"{('@' + str(c) + ('' if c < H else ' final')):>20s}" for c in cps))
+    rep(f"{'method'.ljust(w)}" + "".join(f"{('@' + str(c) + ('' if c < H else ' final')):>26s}" for c in cps))
     for m in M:
-        rep(f"{m['name'].ljust(w)}" + "".join(f"{g4(m['R'][:, c - 1].mean()) + ' (' + g4(np.median(m['R'][:, c - 1])) + ')':>20s}" for c in cps))
+        rep(f"{m['name'].ljust(w)}" + "".join(f"{g4(m['R'][:, c - 1].mean()) + ' (' + g4(np.median(m['R'][:, c - 1])) + ')':>26s}" for c in cps))
 
     # ---- tests on the final regret, common seeds only
     common = sorted(set.intersection(*[set(m["seeds"]) for m in M]))

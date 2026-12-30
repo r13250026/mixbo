@@ -4,7 +4,7 @@ import numbers
 from dataclasses import dataclass, field, asdict
 from typing import Any, Optional
 
-from .problems import problem_defaults
+from .problems import fixed_dims, problem_defaults
 from .registry import canonical, class_params, get_class
 from .trust_region import TrustRegion
 
@@ -57,6 +57,10 @@ def _folder(items) -> str:
 
 def _label(items) -> str:
     return ",".join(f"{k}={_fmt(v)}" for k, v in items)
+
+
+def problem_label(name: str) -> str:
+    return getattr(get_class("problem", name), "TITLE", name)             # Func2C -> Func-2C
 
 
 @dataclass
@@ -159,7 +163,7 @@ class ExperimentConfig:
             f"{c + k}D: " + " + ".join(t for t in (f"{c} cont." if c else "", f"{k} cat." if k else "") if t)
         d = {"perm": "seed", "layout": "cat_first", "transform": "none", **problem_defaults(p["name"])}
         extra = [f"{q} {_fmt(p[q])}" for q in ("scale", "transform", "perm", "layout") if q in p and p[q] != d.get(q)]
-        return f"{p['name']} ({', '.join([dims] + extra)})"
+        return f"{problem_label(p['name'])} ({', '.join([dims] + extra)})"
 
     def short_name(self) -> str:
         """Legend label when optimizer, acquisition and TR are the same for all methods: just the surrogate."""
@@ -177,13 +181,15 @@ class ExperimentConfig:
         p = dict(self.problem)
         name = p.pop("name")
         d = problem_defaults(name)
-        if p.get("scale") == d["scale"]:
+        for k in fixed_dims(name):                                        # Func2C: nothing to choose -> folder "Func2C"
+            p.pop(k, None)
+        if "scale" in p and p["scale"] == d.get("scale"):
             p.pop("scale")
         if p.get("transform", d.get("transform", "none")) == d.get("transform", "none"):
             p.pop("transform", None)
         perm = p.pop("perm", "seed")
         layout = p.pop("layout", "cat_first")
-        s = name + "_" + "_".join(f"{k}{_fmt(v)}" for k, v in p.items())
+        s = "_".join([name] + [f"{k}{_fmt(v)}" for k, v in p.items()])
         return s + ("" if perm == "seed" else f"_perm-{perm}") + ("" if layout == "cat_first" else f"_layout-{layout}")
 
     def core_dict(self) -> dict:

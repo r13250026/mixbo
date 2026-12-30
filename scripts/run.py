@@ -4,6 +4,7 @@
     python scripts/run.py examples/main.json --jobs 2                  # run everything that is missing
     python scripts/run.py examples/single.json --seeds 1-5 --tr        # flags override the file
     python scripts/run.py --surrogate GP-Trans --optimizer HC --problem Levy --cont 3 --cat 5 --levels 11 --seeds 1-20
+    python scripts/run.py --surrogate GP-Trans --problem Func2C         # fixed variables: no --cont / --cat / --levels
     python scripts/run.py examples/main.json --problems Levy --methods TabPFN --max-seeds 10
 
 Config file: either ONE experiment (ExperimentConfig fields + "problem": {...}) or a grid
@@ -28,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mixbo import ExperimentConfig, ConfigError, run, validate, available  # noqa: E402
 from mixbo.loop import fmt_time  # noqa: E402
+from mixbo.problems import fixed_dims  # noqa: E402
 from mixbo.runner import device_of  # noqa: E402
 
 COST_RANK = {"TabPFN": 4, "GP-Dict": 2, "GP-Trans": 1.5, "GP-Over": 1}      # slow tasks first (load balance)
@@ -89,7 +91,8 @@ def assemble_grid(a):
         shared["seeds"] = a.seeds
     problems = g["problems"]
     if a.problem or not problems:
-        problems = [dict(name=a.problem or "Ackley", cont=3, cat=5, levels=11)]
+        name = a.problem or "Ackley"
+        problems = [dict(name=name) if fixed_dims(name) else dict(name=name, cont=3, cat=5, levels=11)]
     flags = {k: getattr(a, k) for k in ("cont", "cat", "levels", "scale", "perm", "transform", "layout")
              if getattr(a, k) is not None}
     g["problems"] = [{**p, **flags} for p in problems]

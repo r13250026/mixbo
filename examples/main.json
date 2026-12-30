@@ -3,7 +3,9 @@
   "problems": [
     {"name": "Ackley",     "cont": 3, "cat": 5, "levels": 11},
     {"name": "Levy",       "cont": 3, "cat": 5, "levels": 11},
-    {"name": "Rosenbrock", "cont": 3, "cat": 5, "levels": 11}
+    {"name": "Rosenbrock", "cont": 3, "cat": 5, "levels": 11},
+    {"name": "Func2C"},
+    {"name": "Func3C"}
   ],
   "methods": [
     {"surrogate": "GP-Trans", "optimizer": "HC"},

@@ -380,6 +380,44 @@ def test_parallel_writers_do_not_collide():
         assert all(p.exitcode == 0 for p in ps) and [f.name for f in Path(d).iterdir()] == ["config.json"]
 
 
+def test_func2c_func3c_values_optimum_and_names():
+    from itertools import product
+    # reference values of the authors' code (CoCaBO_code/testFunctions/syntheticFunctions.py), x = (0.3, -0.7), noise removed
+    U = np.array([0.6, -1.4]); a, b = U
+    ros = (100 * (b - a ** 2) ** 2 + (a - 1) ** 2) / 300
+    cam = ((4 - 2.1 * a ** 2 + a ** 4 / 3) * a ** 2 + a * b + (-4 + 4 * b ** 2) * b ** 2) / 10
+    bea = ((1.5 - a + a * b) ** 2 + (2.25 - a + a * b ** 2) ** 2 + (2.625 - a + a * b ** 3) ** 2) / 50
+    h1, h2, h3 = [ros, cam, bea], [ros, cam, bea, bea, bea], [5 * cam, 2 * ros, 2 * bea, 3 * bea]
+    p2, p3 = (build("problem", n, perm="none") for n in ("Func2C", "Func3C"))
+    for i, j in product(range(3), range(5)):
+        assert abs(p2([[0.65, 0.15, i, j]])[0] - h1[i] - h2[j]) < 1e-12
+        for k in range(4):
+            assert abs(p3([[0.65, 0.15, i, j, k]])[0] - h1[i] - h2[j] - h3[k]) < 1e-12
+    assert abs(p2.f_opt + 2 * 0.10316285) < 1e-7 and abs(p3.f_opt + 7 * 0.10316285) < 1e-7       # all terms = camel
+    rng = np.random.default_rng(0)
+    for name in ("Func2C", "Func3C"):
+        for perm in ("none", "fixed", "seed"):
+            p = build("problem", name, perm=perm, rng=rng)
+            assert abs(p(p.optimum_x())[0] - p.f_opt) < 1e-12 and (p(p.space.sample(20000, rng)) >= p.f_opt - 1e-12).all()
+    c = _small(problem=dict(name="Func3C")); c.resolve()
+    assert c.problem_tag() == "Func3C" and c.problem_title() == "Func-3C (5D: 2 cont. + 3 cat.)" and c.problem_title("short") == "Func-3C (c2k3)"
+    try:
+        validate(_small(problem=dict(name="Func2C", cont=3, cat=5, levels=11))); assert False
+    except ConfigError as e:
+        assert "fixed variables" in str(e)
+    with tempfile.TemporaryDirectory() as d:
+        ms = [dict(surrogate=s, optimizer=o) for s in ("GP-Over", "GP-Trans", "GP-Dict") for o in ("HC", "HC-seq", "GA", "SA", "SRS")]
+        for kw in ms + [dict(trust_region=True), dict(algorithm="CoCaBO"), dict(algorithm="Random")]:
+            r = json.load(open(run(_small(problem=dict(name="Func3C"), **kw), results_dir=d, verbose=False)[0]))
+            H = np.array(r["X"])[:, 2:]
+            assert (H >= 0).all() and (H < [3, 5, 4]).all() and np.min(r["y"]) >= r["f_opt"] - 1e-12
+        out = _cli(ROOT / "scripts" / "run.py", "--problem", "Func2C", "--surrogate", "GP-Over", "--budget", "24", "--acq-evals", "60",
+                   "--seeds", "1-2", "--results-dir", d + "/results").stdout
+        assert "Func-2C (c2k2)" in out, out
+        rep = _cli(ROOT / "scripts" / "compare.py", d + "/results/Func2C").stdout
+        assert "levels [3, 5]" in rep, rep
+
+
 def test_titles_legend_styles_and_progress():
     cm = _load_compare()
     c = _small(surrogate="GP-Trans", optimizer="HC", problem=dict(name="Ackley", cont=3, cat=5, levels=11)); c.resolve()
