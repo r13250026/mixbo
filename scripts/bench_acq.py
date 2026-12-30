@@ -1,13 +1,13 @@
 """Compare acquisition optimisers on IDENTICAL fitted surrogates (differences come only from the optimiser).
 
-    python scripts/bench_acq.py --surrogate "GP(O)" --problem Levy --trials 20 --n-train 100
+    python scripts/bench_acq.py --surrogate GP-Over --problem Levy --trials 20 --n-train 100
     python scripts/bench_acq.py --surrogate TabPFN --trials 5          # real wall-clock per predict() call
 
 Each trial draws a random dataset, fits the surrogate once, and runs every optimiser with the same budget
 (--acq-evals).  Reported per optimiser: predict() calls and evaluated points per BO iteration, wall time,
 and the EI of the chosen point relative to the best EI found by any optimiser in that trial
 (1.0 = best of all; 'near-best' = share of trials within 95% of the best).
-Optimiser spec: NAME or NAME:key=value,key=value   e.g.  GA:pop_size=200,elite=10  or  SRS:max_evals=3000
+Optimiser spec: NAME or NAME:key=value,key=value   e.g.  HC:n_starts=5,max_evals=2000  or  SRS:max_evals=3000
 """
 import argparse
 import sys
@@ -33,7 +33,7 @@ def parse_spec(s):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--surrogate", default="GP(O)")
+    ap.add_argument("--surrogate", default="GP-Over")
     ap.add_argument("--surrogate-kwargs", default="{}")
     ap.add_argument("--problem", default="Ackley", choices=available("problem"))
     ap.add_argument("--cont", type=int, default=3)
@@ -41,10 +41,10 @@ def main():
     ap.add_argument("--levels", type=int, default=11)
     ap.add_argument("--n-train", type=int, default=100)
     ap.add_argument("--trials", type=int, default=20)
-    ap.add_argument("--acq-evals", type=int, default=1000)
-    ap.add_argument("--no-tr", action="store_true", help="optimise over the whole space")
+    ap.add_argument("--acq-evals", type=int, default=1500)
+    ap.add_argument("--tr", action="store_true", help="use a trust region (default: optimise over the whole space)")
     ap.add_argument("--optimizers", nargs="+",
-                    default=["HC", "GA", "SA", "GA:pop_size=200,elite=10", "SA:n_chains=100", "SRS"])
+                    default=["HC", "HC-seq", "GA", "SA", "SRS"])
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     import json
@@ -60,7 +60,7 @@ def main():
         X = sp.sample(a.n_train, r_data); y = prob(X)
         sur = build("surrogate", a.surrogate, sp, r_sur, **sk).fit(X, y, n_ref=min(20, len(y)))
         acq = ExpectedImprovement(); acq.update(sur, float(y.min()))
-        tr = TrustRegion(sp, r_tr, enabled=not a.no_tr); tr.begin_window(X, y)
+        tr = TrustRegion(sp, r_tr, enabled=a.tr); tr.begin_window(X, y)
         eis = []
         for (name, kw), lab in zip(specs, labels):
             kw = dict(kw); budget = kw.pop("max_evals", a.acq_evals)      # per-optimiser budget override
@@ -74,7 +74,7 @@ def main():
             rel_rows.append([e / max(eis) for e in eis])
     rel = np.array(rel_rows)
     print(f"\nsurrogate {a.surrogate} | problem {a.problem} c{a.cont}/k{a.cat}/L{a.levels} | n_train {a.n_train} | "
-          f"{'no TR' if a.no_tr else 'TR on'} | budget {a.acq_evals} | {a.trials} trials"
+          f"{'TR on' if a.tr else 'no TR'} | budget {a.acq_evals} | {a.trials} trials"
           + (f" ({skipped} skipped: EI = 0 for every optimiser)" if skipped else ""))
     print(f"{'optimiser':28s}{'calls':>7s}{'points':>8s}{'time [s]':>10s}{'rel. EI':>9s}{'near-best':>11s}{'best':>6s}")
     best_idx = np.nanargmax(rel, axis=1) if len(rel) else []

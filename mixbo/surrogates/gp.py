@@ -1,8 +1,8 @@
 """Exact GP in PyTorch with three categorical-kernel variants.
 
-GP(O)    : overlap k_h  = mean_i 1[h_i = h'_i]                        + CoCaBO mix (lambda = 0.5)
-GP(TO)   : transformed overlap k_h = exp((1/c) sum_i ell_i 1[h_i=h'_i]) + CoCaBO mix (lambda = 0.5)   [Casmopolitan]
-GP(Dict) : Hamming embedding via random dictionary (m = 128) + Matern-5/2 ARD, *product* with k_x   [BODi]
+GP-Over  : overlap k_h  = mean_i 1[h_i = h'_i]                        + CoCaBO mix (lambda = 0.5)
+GP-Trans : transformed overlap k_h = exp((1/c) sum_i ell_i 1[h_i=h'_i]) + CoCaBO mix (lambda = 0.5)   [Casmopolitan]
+GP-Dict  : Hamming embedding via random dictionary (m = 128) + Matern-5/2 ARD, *product* with k_x   [BODi]
 
 k_x = Matern-5/2 ARD on the continuous part.  CoCaBO mix: lam*k_x*k_h + (1-lam)*(k_x + k_h).
 Hyper-parameters are fitted by maximising the marginal likelihood with Adam (lr 0.1, 100 steps, 3 restarts),
@@ -16,7 +16,7 @@ import math
 import numpy as np
 import torch
 
-from ..registry import register
+from ..registry import register, register_alias
 from .base import Surrogate
 
 DT = torch.float64
@@ -196,19 +196,23 @@ class GPSurrogate(Surrogate):
         return {k: v.numpy().tolist() for k, v in self.hp.items()}
 
 
-@register("surrogate", "GP(O)")
+@register("surrogate", "GP-Over")
 class GPOverlap(GPSurrogate):
     def __init__(self, space, rng, **kw):
         super().__init__(space, rng, cat_kernel="overlap", mix="cocabo", **kw)
 
 
-@register("surrogate", "GP(TO)")
+@register("surrogate", "GP-Trans")
 class GPTransformedOverlap(GPSurrogate):
     def __init__(self, space, rng, **kw):
         super().__init__(space, rng, cat_kernel="transformed", mix="cocabo", **kw)
 
 
-@register("surrogate", "GP(Dict)")
+@register("surrogate", "GP-Dict")
 class GPDictionary(GPSurrogate):
     def __init__(self, space, rng, **kw):
         super().__init__(space, rng, cat_kernel="dict", mix="product", **kw)
+
+
+for _old, _new in (("GP(O)", "GP-Over"), ("GP(TO)", "GP-Trans"), ("GP(Dict)", "GP-Dict")):    # old names still accepted
+    register_alias("surrogate", _old, _new)

@@ -45,8 +45,8 @@ class ModularBO(Algorithm):
 
 class CoCaBO(Algorithm):
     """CoCaBO(+TR): one EXP3 agent per categorical variable picks h; the continuous part is then
-    optimised for fixed h with GP(O) + EI.  Differences from the original paper: EI instead of UCB,
-    gradient-free continuous search, lambda fixed at 0.5 (via GP(O)), and h is repaired into the
+    optimised for fixed h with GP-Over + EI.  Differences from the original paper: EI instead of UCB,
+    gradient-free continuous search, lambda fixed at 0.5 (via GP-Over), and h is repaired into the
     trust region with tr.project (EXP3 is then updated with the arms actually played).
 
     PROVISIONAL: the reward definition and gamma are NOT in the paper text we have (appendix missing).
@@ -97,3 +97,13 @@ class CoCaBO(Algorithm):
 
     def stats(self):
         return self._stats
+
+
+class RandomSearch(Algorithm):
+    """Uniform random sampling over the whole space (same initial design as every other method; no surrogate, no TR)."""
+
+    def __init__(self, space, rng):
+        self.space, self.rng = space, rng
+
+    def suggest(self, X, y, tr, n_ref):
+        return self.space.sample(1, self.rng)

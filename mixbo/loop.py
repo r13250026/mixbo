@@ -12,9 +12,10 @@ class BOLoop:
     * The surrogate only sees the data of the current TR window (since the last restart).
     """
 
-    def __init__(self, problem, algorithm, tr, X_init, budget, verbose=False):
+    def __init__(self, problem, algorithm, tr, X_init, budget, verbose=False, print_every=10, tag=""):
         self.problem, self.algorithm, self.tr = problem, algorithm, tr
         self.X_init, self.budget, self.verbose = np.asarray(X_init, float), int(budget), verbose
+        self.print_every, self.tag = int(print_every), tag
 
     def run(self) -> dict:
         t_start = time.perf_counter()
@@ -47,7 +48,13 @@ class BOLoop:
             steps.append(dict(eval_idx=len(y), y=y_new, best_so_far=float(y.min()),
                               step_time=time.perf_counter() - t0, window_start=ws,
                               tr=tr.state(), **alg.stats()))
-            if self.verbose and len(steps) % 10 == 0:
-                print(f"  eval {len(y):4d}  best {y.min():.4f}  tr {tr.state()}", flush=True)
+            if self.verbose and self.print_every > 0 and len(steps) % self.print_every == 0:
+                el = time.perf_counter() - t_start
+                eta = el / len(steps) * (self.budget - len(y))
+                msg = f"[{self.tag}] eval {len(y):4d}/{self.budget}  best {y.min():.4g}  ({el / 60:.1f} min, ETA {eta / 60:.0f} min)"
+                if tr.enabled:
+                    st = tr.state()
+                    msg += f"   TR h={st['L_h']} x={st['L_x']:.2f}" + (f" restarts={st['restarts']}" if st["restarts"] else "")
+                print(msg, flush=True)
         return dict(X=X, y=y, phase=phase, best_so_far=np.minimum.accumulate(y),
                     steps=steps, n_restarts=tr.n_restarts, total_time=time.perf_counter() - t_start)

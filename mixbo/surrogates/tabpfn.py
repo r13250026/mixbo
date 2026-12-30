@@ -9,7 +9,7 @@ EI is then computed in closed form with ``criterion.ei(logits, best_f, maximize=
 * ei_mode="bar"      (default): exact EI from the bar distribution (no Gaussian assumption).
   ei_mode="gaussian"           : Gaussian EI on mean/std taken from the same distribution (ablation baseline).
 * y is passed unstandardised (TabPFN z-normalises internally), so ``n_ref`` is ignored.
-* cat_encoding: "onehot" (default) | "ordinal" (index/(L-1)) | "native" (raw index + ``categorical_features_indices``).
+* cat_encoding: "native" (default; raw index + ``categorical_features_indices``) | "onehot" | "ordinal" (index/(L-1)).
 
 API checked against the tabpfn 10.4.0 source (predict output keys, criterion.mean/variance/ei), but NOT run with
 real model weights in the development sandbox.  Needs the full ``tabpfn`` package, not tabpfn-client.
@@ -26,7 +26,7 @@ from .base import Surrogate
 
 @register("surrogate", "TabPFN")
 class TabPFNSurrogate(Surrogate):
-    def __init__(self, space, rng, ei_mode="bar", cat_encoding="onehot", device="auto",
+    def __init__(self, space, rng, ei_mode="bar", cat_encoding="native", device="auto",
                  n_estimators=8, **kw):
         super().__init__(space, rng)
         assert ei_mode in ("bar", "gaussian") and cat_encoding in ("onehot", "ordinal", "native")

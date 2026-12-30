@@ -1,13 +1,15 @@
-"""Compare finished runs of ONE problem (all quantities are *regret* = best_so_far - f_opt, lower is better).
+"""Compare finished runs.  All quantities are *regret* = best so far - f_opt (lower is better).
 
-    python scripts/compare.py results/Ackley_cont3_cat5_levels11_scale32.768
-    python scripts/compare.py "results/<problem>/GP(O)__EI__GA__tr1" "results/<problem>/Casmo__tr1" --baseline Casmo
+    python scripts/compare.py results/Levy_cont3_cat5_levels11                      # one problem, all its methods
+    python scripts/compare.py results                                                # every problem + across-problem summary
+    python scripts/compare.py results/Levy_cont3_cat5_levels11 --methods GP- --baseline "GP-Over+HC+EI"
 
-Prints: overview, checkpoint tables (mean / SE / SD / median), AUC (= mean regret over all evaluations),
-share of runs whose final regret is below thresholds, how active the trust region was, and paired differences vs a baseline method
-(mean difference with bootstrap 95% CI over seeds, median difference, #seeds where the method wins).
-The regret plot (mean +- SE, log axis) is saved in the results folder, named after the problem folder.
-By default every method is restricted to the seeds that ALL methods have finished (paired design).
+Per problem: header, overview (every method with ALL its seeds: n, final regret mean/median/SE/SD, AUC, time/run),
+regret at checkpoints (mean (median)), and tests on the final regret using the seeds shared by all methods
+(Friedman over methods with seeds as blocks; Wilcoxon signed-rank of every method against the reference, Holm-corrected).
+With several problems: across-problem summary (blocks = problems; median final regret per method).
+Optional tables: --thresholds (share of runs below regret thresholds), --tr-report (trust-region activity), --ci (bootstrap CI).
+Figures and the text report go to <project>/figures/ (next to the results folder).
 """
 import argparse
 import hashlib
@@ -20,25 +22,90 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter, NullFormatter
+from scipy import stats
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mixbo.problems import problem_defaults  # noqa: E402
 
 
-# ----------------------------------------------------------------------------- loading
-def method_dirs(paths):
-    out = []
+# ----------------------------------------------------------------------------- helpers
+class Report:
+    def __init__(self):
+        self.lines = []
+
+    def __call__(self, s=""):
+        print(s)
+        self.lines.append(s)
+
+    def save(self, path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text("\n".join(self.lines) + "\n")
+
+
+def g4(v):
+    return "-" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.4g}"
+
+
+def pfmt(p):
+    return "-" if p is None or np.isnan(p) else ("<0.001" if p < 0.001 else f"{p:.3f}")
+
+
+def tfmt(t):
+    return "-" if np.isnan(t) else (f"{t:.0f} s" if t < 120 else f"{t / 60:.1f} min" if t < 7200 else f"{t / 3600:.1f} h")
+
+
+def holm(ps):
+    ps = np.asarray(ps, float)
+    order = np.argsort(ps)
+    adj, prev = np.empty(len(ps)), 0.0
+    for rank, i in enumerate(order):
+        prev = max(prev, (len(ps) - rank) * ps[i])
+        adj[i] = min(1.0, prev)
+    return adj
+
+
+def wilcoxon_p(d):
+    d = np.asarray(d, float)
+    if np.allclose(d, 0):
+        return 1.0
+    try:
+        return float(stats.wilcoxon(d, zero_method="wilcox").pvalue)
+    except ValueError:
+        return 1.0
+
+
+def boot_ci(d, n_boot, rng):
+    d = np.asarray(d, float)
+    m = d[rng.integers(0, len(d), (n_boot, len(d)))].mean(1)
+    return np.percentile(m, [2.5, 97.5])
+
+
+def is_method_dir(p):
+    return (p / "config.json").exists()
+
+
+def discover(paths):
+    """-> {problem_dir: [method_dirs]} from method folders, problem folders and/or the results root."""
+    out = {}
     for p in map(Path, paths):
-        if (p / "config.json").exists():
-            out.append(p)
+        if is_method_dir(p):
+            out.setdefault(p.parent, []).append(p)
+            continue
+        subs = [d for d in sorted(p.iterdir()) if d.is_dir()]
+        m = [d for d in subs if is_method_dir(d)]
+        if m:
+            out.setdefault(p, []).extend(m)
         else:
-            out += sorted(d for d in p.iterdir() if d.is_dir() and (d / "config.json").exists())
-    return list(dict.fromkeys(out))
+            for pr in subs:
+                m = [d for d in sorted(pr.iterdir()) if d.is_dir() and is_method_dir(d)]
+                if m:
+                    out.setdefault(pr, []).extend(m)
+    return {k: list(dict.fromkeys(v)) for k, v in out.items()}
 
 
 def load_method(d):
     meta = json.load(open(d / "config.json"))
-    c = meta.get("config", {})
-    name = meta.get("display_name", d.name)
-    info = dict(tr=bool(c.get("trust_region", False)), n_cat=int(c.get("problem", {}).get("cat", 0)),
-                L_x_max=float(c.get("tr_kwargs", {}).get("L_x_max", 1.6)))
+    cfg = meta.get("config", {})
     runs = {}
     for f in sorted(d.glob("seed_*.json")):
         r = json.load(open(f))
@@ -49,182 +116,138 @@ def load_method(d):
             L_h=np.array([s["tr"]["L_h"] for s in st if "tr" in s], float),
             L_x=np.array([s["tr"]["L_x"] for s in st if "tr" in s], float),
             restarts=int(r.get("n_restarts", 0)))
-    return dict(name=name, dir=d, runs=runs, info=info)
+    return dict(name=meta.get("display_name", d.name), dir=d, runs=runs, cfg=cfg,
+                tr=bool(cfg.get("trust_region", False)), n_cat=int(cfg.get("problem", {}).get("cat", 0)))
 
 
-def auto_out(dirs):
-    probs = {d.parent for d in dirs}
-    if len(probs) > 1:
-        sys.exit("error: compare methods of ONE problem at a time (regret scales differ between problems)")
-    prob = probs.pop()
-    all_dirs = {d for d in prob.iterdir() if d.is_dir() and (d / "config.json").exists()}
-    if set(dirs) == all_dirs:
-        name = f"{prob.name}_regret.png"
-    else:
-        tags = "+".join(d.name for d in dirs)
-        name = f"{prob.name}__{tags}_regret.png"
-        if len(name) > 120:
-            name = f"{prob.name}__{len(dirs)}methods-{hashlib.md5(tags.encode()).hexdigest()[:8]}_regret.png"
-    return prob.parent / name
-
-
-def pick_baseline(M, key):
+def pick(names, key):
     if key is None:
         return 0
-    exact = [i for i, m in enumerate(M) if key in (m["name"], m["dir"].name)]
-    part = [i for i, m in enumerate(M) if key.lower() in m["name"].lower() or key.lower() in m["dir"].name.lower()]
+    exact = [i for i, n in enumerate(names) if n == key]
+    part = [i for i, n in enumerate(names) if key.lower() in n.lower()]
     hit = exact or part
     if len(hit) != 1:
-        sys.exit(f"error: --baseline '{key}' matches {len(hit)} methods; available: {[m['name'] for m in M]}")
+        sys.exit(f"error: --baseline '{key}' matches {len(hit)} methods; available: {names}")
     return hit[0]
 
 
-# ----------------------------------------------------------------------------- statistics
-def mean_se_sd_med(x):
-    x = np.asarray(x, float)
-    n = len(x)
-    sd = x.std(ddof=1) if n > 1 else np.nan
-    return x.mean(), (sd / np.sqrt(n) if n > 1 else np.nan), sd, np.median(x)
+def fig_stem(prob_dir, dirs):
+    all_dirs = {d for d in prob_dir.iterdir() if d.is_dir() and is_method_dir(d)}
+    if set(dirs) == all_dirs:
+        return prob_dir.name
+    tags = "+".join(d.name for d in dirs)
+    stem = f"{prob_dir.name}__{tags}"
+    return stem if len(stem) <= 110 else f"{prob_dir.name}__{len(dirs)}methods-{hashlib.md5(tags.encode()).hexdigest()[:8]}"
 
 
-def boot_ci(d, n_boot, rng, alpha=0.05):
-    d = np.asarray(d, float)
-    idx = rng.integers(0, len(d), (n_boot, len(d)))
-    m = d[idx].mean(1)
-    return np.percentile(m, [100 * alpha / 2, 100 * (1 - alpha / 2)])
+def header(rep, M, H, prob_dir):
+    pr = M[0]["cfg"].get("problem", {})
+    name = pr.get("name", prob_dir.name)
+    try:
+        dflt = problem_defaults(name)
+    except KeyError:
+        dflt = {}
+    mark = lambda k, v: f"{format(v, 'g') if isinstance(v, float) else v}" + (" (default)" if dflt.get(k, "none" if k == "transform" else None) == v else "")
+    rep(f"problem      {name}")
+    rep(f"variables    cont {pr.get('cont', '?')} | cat {pr.get('cat', '?')} | levels {pr.get('levels', '?')}")
+    if "scale" in pr:
+        rep(f"scale        {mark('scale', pr['scale'])}")
+    if "transform" in pr:
+        rep(f"transform    {mark('transform', pr['transform'])}")
+    for k in ("perm", "layout"):
+        if k in pr:
+            rep(f"{k:12s} {pr[k]}")
+    ns = sorted({len(m["runs"]) for m in M})
+    rep(f"evaluations  {H}   |   methods {len(M)}   |   seeds per method: {ns[0] if len(ns) == 1 else 'varies (see n)'}")
+    rep("metric       regret = best so far - f_opt  (lower is better)")
 
 
-def f(v, w=9):
-    return f"{v:{w}.4g}"
-
-
-# ----------------------------------------------------------------------------- main
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("paths", nargs="+", help="problem folder, or method folders of one problem")
-    ap.add_argument("--baseline", help="method (display name / folder name / unique substring) for paired "
-                                       "comparisons; default: the first method")
-    ap.add_argument("--checkpoints", type=int, nargs="+", default=[50, 100, 150, 200])
-    ap.add_argument("--thresholds", type=float, nargs="+", default=[10.0, 5.0, 1.0],
-                    help="regret thresholds for the 'final regret < thr' share")
-    ap.add_argument("--n-boot", type=int, default=10000)
-    ap.add_argument("--boot-seed", type=int, default=0)
-    ap.add_argument("--all-seeds", action="store_true", help="do not restrict to the common seeds")
-    ap.add_argument("--out", help="figure path (default: <results>/<problem folder name>_regret.png)")
-    ap.add_argument("--dpi", type=int, default=300)
-    ap.add_argument("--regret", action="store_true", help=argparse.SUPPRESS)  # old flag, now always on
-    a = ap.parse_args()
-
-    dirs = method_dirs(a.paths)
-    if not dirs:
-        sys.exit("error: no method folders (with config.json) found")
-    out_path = Path(a.out) if a.out else auto_out(dirs)
+# ----------------------------------------------------------------------------- one problem
+def report_problem(prob_dir, dirs, a, fig_dir):
+    rep = Report()
     M = [load_method(d) for d in dirs]
     M = [m for m in M if m["runs"]]
     if not M:
-        sys.exit("error: no finished seeds found")
-
-    # ---- seeds: common set (paired design)
-    if not a.all_seeds:
-        common = set.intersection(*[set(m["runs"]) for m in M])
-        if not common:
-            sys.exit("error: the methods share no seed; use --all-seeds")
-        for m in M:
-            dropped = sorted(set(m["runs"]) - common)
-            if dropped:
-                print(f"[note] {m['name']}: ignoring seeds not finished by every method: {dropped}")
-            m["runs"] = {s: m["runs"][s] for s in sorted(common)}
-    seeds = {m["name"]: sorted(m["runs"]) for m in M}
+        return None
     H = min(len(r["regret"]) for m in M for r in m["runs"].values())
-    if len({len(r["regret"]) for m in M for r in m["runs"].values()}) > 1:
-        print(f"[note] runs have different lengths; everything is truncated to the shortest ({H} evaluations)")
     for m in M:
-        m["R"] = np.array([m["runs"][s]["regret"][:H] for s in sorted(m["runs"])])   # (n_seeds, H)
-        m["auc"] = m["R"].mean(1)                                                    # per-seed mean regret
-        m["time"] = np.array([m["runs"][s]["time"] for s in sorted(m["runs"])])
-    cps = [c for c in a.checkpoints if c <= H]
-    skipped = [c for c in a.checkpoints if c > H]
-    if skipped:
-        print(f"[note] checkpoints {skipped} exceed the run length ({H}) and are skipped")
-    if H not in cps:
-        cps.append(H)
-    w = max(len(m["name"]) for m in M) + 2
-    prob = dirs[0].parent.name
-    print(f"\nproblem: {prob}   |   methods: {len(M)}   |   evaluations per run: {H}   |   regret = best so far - f_opt\n")
+        seeds = sorted(m["runs"])
+        m["seeds"] = seeds
+        m["R"] = np.array([m["runs"][s]["regret"][:H] for s in seeds])
+        m["final"], m["auc"] = m["R"][:, -1], m["R"].mean(1)
+        m["time"] = np.array([m["runs"][s]["time"] for s in seeds])
+    names = [m["name"] for m in M]
+    header(rep, M, H, prob_dir)
 
-    # ---- overview
-    print("== overview ==")
-    print(f"{'method'.ljust(w)}{'#seeds':>7s}{'final mean':>12s}{'± SE':>10s}{'time/run [s]':>16s}")
+    ms = lambda x: (np.mean(x), np.median(x), np.std(x, ddof=1) / np.sqrt(len(x)) if len(x) > 1 else np.nan,
+                    np.std(x, ddof=1) if len(x) > 1 else np.nan)
+    w = max(len(n) for n in names) + 2
+    rep("\n== overview: final regret and AUC (mean regret over all evaluations); every method uses all of its seeds ==")
+    rep(f"{'method'.ljust(w)}{'n':>4s}{'mean':>10s}{'median':>10s}{'SE':>10s}{'SD':>10s}{'AUC':>10s}{'time/run':>11s}")
     for m in M:
-        mu, se, _, _ = mean_se_sd_med(m["R"][:, -1])
-        t = mean_se_sd_med(m["time"])
-        print(f"{m['name'].ljust(w)}{len(m['R']):7d}{f(mu, 12)}{f(se, 10)}{f(t[0], 10)} ± {t[1]:.1f}")
+        mu, med, se, sd = ms(m["final"])
+        rep(f"{m['name'].ljust(w)}{len(m['seeds']):4d}{g4(mu):>10s}{g4(med):>10s}{g4(se):>10s}{g4(sd):>10s}"
+            f"{g4(m['auc'].mean()):>10s}{tfmt(np.nanmean(m['time'])):>11s}")
 
-    # ---- checkpoint tables
-    for c in cps:
-        print(f"\n== regret after {c} evaluations{' (final)' if c == H else ''} ==")
-        print(f"{'method'.ljust(w)}{'mean':>10s}{'SE':>10s}{'SD':>10s}{'median':>10s}")
+    cps = [c for c in a.checkpoints if c < H] + [H]
+    rep("\n== regret at checkpoints: mean (median) ==")
+    rep(f"{'method'.ljust(w)}" + "".join(f"{('@' + str(c) + ('' if c < H else ' final')):>20s}" for c in cps))
+    for m in M:
+        rep(f"{m['name'].ljust(w)}" + "".join(f"{g4(m['R'][:, c - 1].mean()) + ' (' + g4(np.median(m['R'][:, c - 1])) + ')':>20s}" for c in cps))
+
+    # ---- tests on the final regret, common seeds only
+    common = sorted(set.intersection(*[set(m["seeds"]) for m in M]))
+    n = len(common)
+    rep(f"\n== tests on final regret (seeds shared by all methods: n = {n}; blocks = seeds) ==")
+    stat = dict(medians={m["name"]: float(np.median(m["final"])) for m in M})
+    if n < 2:
+        rep("   fewer than 2 shared seeds: no tests")
+    else:
+        F = np.array([[m["runs"][s]["regret"][H - 1] for m in M] for s in common])
+        ranks = stats.rankdata(F, axis=1).mean(0)
+        if len(M) >= 3:
+            try:
+                chi, p = stats.friedmanchisquare(*[F[:, j] for j in range(len(M))])
+                rep(f"Friedman over {len(M)} methods: chi2 = {chi:.2f}, p = {pfmt(p)}")
+            except ValueError:
+                rep("Friedman: not computable (identical values)")
+        bi = pick(names, a.baseline)
+        rep(f"reference: {names[bi]}   (diff = method - reference; negative = method is better; wins = seeds where it is better)")
+        if n < 6:
+            rep("   note: with n < 6 the Wilcoxon test cannot reach p < 0.05")
+        others = [j for j in range(len(M)) if j != bi]
+        ps = [wilcoxon_p(F[:, j] - F[:, bi]) for j in others]
+        adj = holm(ps) if ps else []
+        rng = np.random.default_rng(a.boot_seed)
+        rep(f"{'method'.ljust(w)}{'avg rank':>10s}{'median diff':>13s}{'wins':>8s}{'Wilcoxon p':>12s}{'Holm p':>9s}" + ("   95% CI of mean diff" if a.ci else ""))
+        rep(f"{names[bi].ljust(w)}{ranks[bi]:10.2f}{'(reference)':>13s}")
+        for j, p, ap in zip(others, ps, adj):
+            d = F[:, j] - F[:, bi]
+            line = f"{names[j].ljust(w)}{ranks[j]:10.2f}{g4(np.median(d)):>13s}{f'{int((d < 0).sum())}/{n}':>8s}{pfmt(p):>12s}{pfmt(ap):>9s}"
+            if a.ci:
+                lo, hi = boot_ci(d, a.n_boot, rng)
+                line += f"   [{g4(lo)}, {g4(hi)}]"
+            rep(line)
+
+    if a.thresholds:
+        rep("\n== share of runs with final regret below a threshold ==")
+        rep(f"{'method'.ljust(w)}" + "".join(f"{'< ' + format(t, 'g'):>16s}" for t in a.thresholds))
         for m in M:
-            mu, se, sd, med = mean_se_sd_med(m["R"][:, c - 1])
-            print(f"{m['name'].ljust(w)}{f(mu, 10)}{f(se, 10)}{f(sd, 10)}{f(med, 10)}")
-    print(f"\n== AUC = mean regret over all {H} evaluations (per seed; lower is better) ==")
-    print(f"{'method'.ljust(w)}{'mean':>10s}{'SE':>10s}{'SD':>10s}{'median':>10s}")
-    for m in M:
-        mu, se, sd, med = mean_se_sd_med(m["auc"])
-        print(f"{m['name'].ljust(w)}{f(mu, 10)}{f(se, 10)}{f(sd, 10)}{f(med, 10)}")
-
-    # ---- trust-region activity (is the TR actually restricting the search?)
-    print("\n== trust region activity (BO steps; averaged over seeds) ==")
-    print(f"{'method'.ljust(w)}{'L_h<n_cat':>11s}{'L_x<1':>9s}{'either':>9s}{'mean L_h':>10s}{'mean L_x':>10s}{'restarts/run':>14s}")
-    for m in M:
-        if not m["info"]["tr"]:
-            print(f"{m['name'].ljust(w)}{'(TR off)':>11s}")
-            continue
-        nc, runs = m["info"]["n_cat"], list(m["runs"].values())
-        fh = np.mean([np.mean(r["L_h"] < nc) for r in runs]) if nc else np.nan
-        fx = np.mean([np.mean(r["L_x"] < 1.0) for r in runs])
-        fe = np.mean([np.mean((r["L_h"] < nc) | (r["L_x"] < 1.0)) for r in runs])
-        rs = [r["restarts"] for r in runs]
-        print(f"{m['name'].ljust(w)}{100 * fh:10.0f}%{100 * fx:8.0f}%{100 * fe:8.0f}%"
-              f"{np.mean([r['L_h'].mean() for r in runs]):10.2f}{np.mean([r['L_x'].mean() for r in runs]):10.2f}"
-              f"{np.mean(rs):9.1f} (max {max(rs)})")
-    print("   (L_h<n_cat: Hamming ball excludes part of the categorical space; L_x<1: box side below the full range;"
-          " ~0% = the TR is effectively inactive)")
-
-    # ---- success rates
-    print(f"\n== share of runs with final regret < threshold ==")
-    print(f"{'method'.ljust(w)}" + "".join(f"{'< ' + format(t, 'g'):>16s}" for t in a.thresholds))
-    for m in M:
-        fin = m["R"][:, -1]
-        print(f"{m['name'].ljust(w)}" + "".join(f"{f'{(fin < t).sum()}/{len(fin)} ({100 * (fin < t).mean():.0f}%)':>16s}"
-                                                 for t in a.thresholds))
-
-    # ---- paired comparison vs baseline
-    bi = pick_baseline(M, a.baseline)
-    base = M[bi]
-    print(f"\n== paired difference vs baseline '{base['name']}'"
-          f"{'' if a.baseline else '  (default: first method; change with --baseline)'} ==")
-    print(f"   diff = regret(method) - regret(baseline), same seeds; negative = method is better; "
-          f"CI = bootstrap {100 * 0.95:.0f}% over seeds ({a.n_boot} resamples)")
-    if a.all_seeds and any(seeds[m["name"]] != seeds[base["name"]] for m in M):
-        print("   (--all-seeds: only the seeds shared with the baseline are paired)")
-    rng = np.random.default_rng(a.boot_seed)
-    print(f"{'method'.ljust(w)}{'measure':>12s}{'mean diff':>11s}{'95% CI':>24s}{'median diff':>13s}{'wins':>9s}")
-    for k, m in enumerate(M):
-        if k == bi:
-            continue
-        sh = sorted(set(m["runs"]) & set(base["runs"]))
-        if len(sh) < 2:
-            print(f"{m['name'].ljust(w)}  (fewer than 2 shared seeds with the baseline)")
-            continue
-        im = [sorted(m["runs"]).index(s) for s in sh]
-        ib = [sorted(base["runs"]).index(s) for s in sh]
-        measures = [(f"@{c}" if c != H else f"final@{H}", m["R"][im, c - 1] - base["R"][ib, c - 1]) for c in cps]
-        measures.append(("AUC", m["auc"][im] - base["auc"][ib]))
-        for lab, d in measures:
-            lo, hi = boot_ci(d, a.n_boot, rng)
-            print(f"{m['name'].ljust(w)}{lab:>12s}{f(d.mean(), 11)}{'[' + format(lo, '.4g') + ', ' + format(hi, '.4g') + ']':>24s}"
-                  f"{f(np.median(d), 13)}{f'{(d < 0).sum()}/{len(d)}':>9s}")
+            fin = m["final"]
+            cells = [f"{int((fin < t).sum())}/{len(fin)} ({100 * (fin < t).mean():.0f}%)" for t in a.thresholds]
+            rep(f"{m['name'].ljust(w)}" + "".join(f"{c:>16s}" for c in cells))
+    if a.tr_report:
+        rep("\n== trust region activity (BO steps; averaged over seeds) ==")
+        rep(f"{'method'.ljust(w)}{'L_h<n_cat':>11s}{'L_x<1':>9s}{'either':>9s}{'mean L_h':>10s}{'mean L_x':>10s}{'restarts/run':>14s}")
+        for m in M:
+            if not m["tr"]:
+                rep(f"{m['name'].ljust(w)}{'(TR off)':>11s}")
+                continue
+            rs = list(m["runs"].values())
+            fh = np.mean([np.mean(r["L_h"] < m["n_cat"]) for r in rs]); fx = np.mean([np.mean(r["L_x"] < 1.0) for r in rs])
+            fe = np.mean([np.mean((r["L_h"] < m["n_cat"]) | (r["L_x"] < 1.0)) for r in rs])
+            rep(f"{m['name'].ljust(w)}{100 * fh:10.0f}%{100 * fx:8.0f}%{100 * fe:8.0f}%{np.mean([r['L_h'].mean() for r in rs]):10.2f}"
+                f"{np.mean([r['L_x'].mean() for r in rs]):10.2f}{np.mean([r['restarts'] for r in rs]):9.1f}")
 
     # ---- regret plot (mean +- SE, log axis)
     fig, ax = plt.subplots(figsize=(8.5, 5.4))
@@ -233,22 +256,111 @@ def main():
         mean = np.maximum(m["R"].mean(0), 1e-12)
         se = m["R"].std(0, ddof=1) / np.sqrt(len(m["R"])) if len(m["R"]) > 1 else np.zeros(H)
         col = plt.get_cmap("tab10")(i % 10)
-        ax.plot(x, mean, color=col, lw=1.8, label=f"{m['name']} (n={len(m['R'])})")
+        ax.plot(x, mean, color=col, lw=1.8, label=f"{m['name']} (n={len(m['seeds'])})")
         ax.fill_between(x, np.maximum(mean - se, 1e-3 * mean), mean + se, color=col, alpha=0.18, lw=0)
     ax.set_yscale("log")
     ax.set_xlabel("evaluations (incl. initial design)")
     ax.set_ylabel("regret  (best so far − f*)")
-    ax.set_title(prob, fontsize=10)
+    ax.set_title(prob_dir.name, fontsize=10)
     ax.grid(alpha=0.3, which="both")
-    plain = FuncFormatter(lambda v, _: f"{v:g}")           # 20 instead of 2x10^1
+    plain = FuncFormatter(lambda v, _: f"{v:g}")
     ax.yaxis.set_major_formatter(plain)
     lo, hi = ax.get_ylim()
     ax.yaxis.set_minor_formatter(plain if hi / lo < 10 else NullFormatter())
     ax.legend(fontsize=8)
     fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=a.dpi)
-    print(f"\nsaved {out_path}")
+    stem = fig_stem(prob_dir, dirs)
+    png = Path(a.out) if (a.out and not a.multi) else fig_dir / f"{stem}.png"
+    png.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(png, dpi=a.dpi)
+    plt.close(fig)
+    rep.save(fig_dir / f"{stem}.txt")
+    rep(f"\nsaved {png}  (+ {stem}.txt)")
+    stat["names"] = names
+    return stat
+
+
+# ----------------------------------------------------------------------------- across problems
+def report_across(results, a, fig_dir):
+    rep = Report()
+    common = [n for n in results[0][1]["names"] if all(n in r[1]["medians"] for r in results)]
+    P = len(results)
+    rep(f"== across {P} problems (blocks = problems; value = median final regret over seeds; methods present in every problem: {len(common)}) ==")
+    if len(common) < 2:
+        rep("   fewer than 2 methods are present in every problem")
+        rep.save(fig_dir / "across_problems.txt")
+        return
+    w = max(len(n) for n in common) + 2
+    V = np.array([[r[1]["medians"][n] for n in common] for r in results])
+    cw = min(max(len(n) for n in common), 22) + 2
+    rep(f"{'problem'.ljust(46)}" + "".join(f"{n[:cw - 2]:>{cw}s}" for n in common))
+    for (name, _), row in zip(results, V):
+        rep(f"{name[:44].ljust(46)}" + "".join(f"{g4(v):>{cw}s}" for v in row))
+    ranks = stats.rankdata(V, axis=1)
+    rep(f"{'average rank'.ljust(46)}" + "".join(f"{v:{cw}.2f}" for v in ranks.mean(0)))
+    if len(common) >= 3 and P >= 2:
+        try:
+            chi, p = stats.friedmanchisquare(*[V[:, j] for j in range(len(common))])
+            rep(f"\nFriedman over {len(common)} methods across {P} problems: chi2 = {chi:.2f}, p = {pfmt(p)}")
+        except ValueError:
+            pass
+    if P < 10:
+        rep(f"   note: {P} problems give little power (roughly 10 or more are needed for the across-problem tests to be informative)")
+    bi = pick(common, a.baseline)
+    ps = [wilcoxon_p(V[:, j] - V[:, bi]) for j in range(len(common)) if j != bi]
+    adj = holm(ps) if ps else []
+    rep(f"reference: {common[bi]}")
+    rep(f"{'method'.ljust(w)}{'median diff':>13s}{'wins':>8s}{'Wilcoxon p':>12s}{'Holm p':>9s}")
+    k = 0
+    for j, n in enumerate(common):
+        if j == bi:
+            continue
+        d = V[:, j] - V[:, bi]
+        rep(f"{n.ljust(w)}{g4(np.median(d)):>13s}{f'{int((d < 0).sum())}/{P}':>8s}{pfmt(ps[k]):>12s}{pfmt(adj[k]):>9s}")
+        k += 1
+    rep.save(fig_dir / "across_problems.txt")
+    rep(f"\nsaved {fig_dir / 'across_problems.txt'}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("paths", nargs="+", help="results root, problem folder(s) or method folder(s)")
+    ap.add_argument("--methods", nargs="+", help="keep methods whose label / folder contains one of these (case-insensitive)")
+    ap.add_argument("--exclude", nargs="+", help="drop methods whose label / folder contains one of these")
+    ap.add_argument("--baseline", help="reference method for the tests (default: the first method)")
+    ap.add_argument("--checkpoints", type=int, nargs="+", default=[50, 100, 150, 200])
+    ap.add_argument("--thresholds", type=float, nargs="+", help="also print the share of runs with final regret below these values")
+    ap.add_argument("--tr-report", action="store_true", help="also print trust-region activity")
+    ap.add_argument("--ci", action="store_true", help="add a bootstrap 95%% CI of the mean difference to the tests")
+    ap.add_argument("--n-boot", type=int, default=10000)
+    ap.add_argument("--boot-seed", type=int, default=0)
+    ap.add_argument("--figures-dir", help="default: <project>/figures (next to the results folder)")
+    ap.add_argument("--out", help="figure path (single problem only)")
+    ap.add_argument("--dpi", type=int, default=300)
+    a = ap.parse_args()
+
+    found = discover(a.paths)
+    if not found:
+        sys.exit("error: no method folders (with config.json) found")
+
+    def keep(d):
+        label = (json.load(open(d / "config.json")).get("display_name", "") + " " + d.name).lower()
+        return (not a.methods or any(k.lower() in label for k in a.methods)) and \
+               not (a.exclude and any(k.lower() in label for k in a.exclude))
+    found = {p: [d for d in ds if keep(d)] for p, ds in found.items()}
+    found = {p: ds for p, ds in found.items() if ds}
+    if not found:
+        sys.exit("error: --methods / --exclude left no method")
+    a.multi = len(found) > 1
+    results = []
+    for prob_dir, dirs in sorted(found.items()):
+        fig_dir = Path(a.figures_dir) if a.figures_dir else prob_dir.parent.parent / "figures"
+        st = report_problem(prob_dir, dirs, a, fig_dir)
+        if st:
+            results.append((prob_dir.name, st))
+        print()
+    if len(results) > 1:
+        report_across(results, a, fig_dir)
 
 
 if __name__ == "__main__":

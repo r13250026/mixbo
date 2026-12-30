@@ -1,71 +1,188 @@
-"""Run one experiment config (all seeds). Example:
-    python scripts/run.py --surrogate "GP(O)" --optimizer GA --cont 3 --cat 5 --levels 7 --seeds 42 43
-    python scripts/run.py --preset Casmo --seeds 42 43
-    python scripts/run.py --surrogate TabPFN --optimizer GA --surrogate-kwargs '{"cat_encoding": "native"}'
-    python scripts/run.py --config my_config.json
+"""Run experiments from a config file and/or flags.  Resumable (finished seeds are skipped) and parallel.
+
+    python scripts/run.py examples/main.json --dry-run                 # what is done / what is left
+    python scripts/run.py examples/main.json --jobs 2                  # run everything that is missing
+    python scripts/run.py examples/single.json --seeds 1-5 --tr        # flags override the file
+    python scripts/run.py --surrogate GP-Trans --optimizer HC --problem Levy --cont 3 --cat 5 --levels 11 --seeds 1-20
+    python scripts/run.py examples/main.json --problems Levy --methods TabPFN --max-seeds 10
+
+Config file: either ONE experiment (ExperimentConfig fields + "problem": {...}) or a grid
+  {"shared": {...}, "problems": [{"name": "Ackley", "cont": 3, "cat": 5, "levels": 11}, ...], "methods": [{...}, ...]}
+where every (problem, method) gets  shared + method fields  (method fields override shared ones).
+Seeds: "1-20" (both ends included), "1-5,10", [1, 2, 3], {"start": 1, "count": 20}.
+A task is one (problem, method, seed).  Ctrl-C and re-run the same command to continue; a failing task is logged to
+<results_dir>/failures.log and the others continue.
 """
 import argparse
 import json
+import multiprocessing as mp
+import os
 import sys
+import time
+import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mixbo import ExperimentConfig, ConfigError, run, available, validate  # noqa: E402
+from mixbo import ExperimentConfig, ConfigError, run, validate, available  # noqa: E402
+
+COST_RANK = {"TabPFN": 4, "GP-Dict": 2, "GP-Trans": 1.5, "GP-Over": 1}      # slow tasks first (load balance)
+FIELDS = ["surrogate", "acq", "optimizer", "algorithm", "n_init", "budget", "acq_evals", "tag", "label"]
+
+
+def parse_args():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("config", nargs="?", help="JSON/YAML file (single experiment or grid)")
+    g = ap.add_argument_group("experiment (flags override the config file)")
+    g.add_argument("--surrogate"); g.add_argument("--acq"); g.add_argument("--optimizer")
+    g.add_argument("--algorithm", choices=["ModularBO", "CoCaBO", "Random"])
+    g.add_argument("--tr", action="store_const", const=True, default=None, help="enable the trust region")
+    g.add_argument("--n-init", type=int); g.add_argument("--budget", type=int, help="total evaluations incl. init")
+    g.add_argument("--acq-evals", type=int); g.add_argument("--seeds", help='e.g. "1-20", "1-5,10"')
+    g.add_argument("--surrogate-kwargs", help="JSON"); g.add_argument("--optimizer-kwargs", help="JSON")
+    g.add_argument("--tr-kwargs", help="JSON"); g.add_argument("--tag"); g.add_argument("--label")
+    p = ap.add_argument_group("problem")
+    p.add_argument("--problem", choices=available("problem"), help="replaces the problems of the config file")
+    p.add_argument("--cont", type=int); p.add_argument("--cat", type=int); p.add_argument("--levels", type=int)
+    p.add_argument("--scale", type=float, help="window half-width (default: per problem)")
+    p.add_argument("--perm", choices=["seed", "fixed", "none"]); p.add_argument("--transform", choices=["none", "log1p"])
+    p.add_argument("--layout", choices=["cat_first", "cont_first", "interleaved"])
+    c = ap.add_argument_group("run control")
+    c.add_argument("--results-dir", default="results")
+    c.add_argument("--jobs", type=int, default=1, help="worker processes (TabPFN on CPU: jobs compete for the cores)")
+    c.add_argument("--max-seeds", type=int, help="only the first N seeds of every experiment")
+    c.add_argument("--problems", nargs="+", help="keep problems whose folder name contains one of these")
+    c.add_argument("--methods", nargs="+", help="keep methods whose label / folder contains one of these")
+    c.add_argument("--print-every", type=int, default=10, help="progress line every N evaluations (0 = off; jobs=1 only)")
+    c.add_argument("--dry-run", action="store_true"); c.add_argument("--overwrite", action="store_true")
+    return ap.parse_args()
+
+
+def load_file(path):
+    text = Path(path).read_text()
+    if str(path).endswith((".yaml", ".yml")):
+        import yaml
+        return yaml.safe_load(text)
+    return json.loads(text)
+
+
+def assemble_grid(a):
+    g = load_file(a.config) if a.config else {}
+    if "methods" not in g or "problems" not in g:                       # one experiment -> 1 problem x 1 method
+        g = dict(g)
+        prob = g.pop("problem", None)
+        g = {"shared": g, "problems": [prob] if prob else [], "methods": [{}]}
+    shared = g.setdefault("shared", {})
+    for k in FIELDS:
+        if getattr(a, k) is not None:
+            shared[k] = getattr(a, k)
+    if a.tr:
+        shared["trust_region"] = True
+    for k in ("surrogate_kwargs", "optimizer_kwargs", "tr_kwargs"):
+        if getattr(a, k) is not None:
+            shared[k] = json.loads(getattr(a, k))
+    if a.seeds is not None:
+        shared["seeds"] = a.seeds
+    problems = g["problems"]
+    if a.problem or not problems:
+        problems = [dict(name=a.problem or "Ackley", cont=3, cat=5, levels=11)]
+    flags = {k: getattr(a, k) for k in ("cont", "cat", "levels", "scale", "perm", "transform", "layout")
+             if getattr(a, k) is not None}
+    g["problems"] = [{**p, **flags} for p in problems]
+    return g
+
+
+def build_configs(grid, a):
+    shared = grid.get("shared", {})
+    cfgs = []
+    for prob in grid["problems"]:
+        for m in grid["methods"]:
+            d = {**deepcopy(shared), **deepcopy(m), "problem": dict(prob)}
+            try:
+                cfg = ExperimentConfig(**d)
+                validate(cfg)
+            except (ConfigError, TypeError) as e:
+                sys.exit(f"error in config (problem {prob}, method {m}): {e}")
+            if a.max_seeds:
+                cfg.seeds = cfg.seeds[: a.max_seeds]
+            if a.problems and not any(p.lower() in cfg.problem_tag().lower() for p in a.problems):
+                continue
+            if a.methods and not any(q.lower() in (cfg.display_name() + " " + cfg.method_tag()).lower() for q in a.methods):
+                continue
+            cfgs.append(cfg)
+    return cfgs
+
+
+def seed_path(cfg, seed, results_dir):
+    return Path(results_dir) / cfg.problem_tag() / cfg.method_tag() / f"seed_{seed}.json"
+
+
+def _init_worker(threads):
+    import torch
+    torch.set_num_threads(threads)
+
+
+def _task(cfg, seed, results_dir, verbose, print_every, overwrite):
+    t0 = time.perf_counter()
+    try:
+        run(replace(cfg, seeds=[seed]), results_dir=results_dir, verbose=verbose, print_every=print_every, overwrite=overwrite)
+        return True, "", time.perf_counter() - t0
+    except Exception:
+        return False, traceback.format_exc(), time.perf_counter() - t0
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", help="JSON file with ExperimentConfig fields")
-    ap.add_argument("--preset", choices=["Casmo", "BODi", "CoCaBO"])
-    ap.add_argument("--surrogate", default="GP(O)")
-    ap.add_argument("--acq", default="EI")
-    ap.add_argument("--optimizer", default="HC")
-    ap.add_argument("--no-tr", action="store_true")
-    ap.add_argument("--problem", default="Ackley", choices=available("problem"),
-                    help="Branin needs --cont+--cat = 2, Hartmann 3 or 6")
-    ap.add_argument("--cont", type=int, default=3)
-    ap.add_argument("--cat", type=int, default=5)
-    ap.add_argument("--levels", type=int, default=7)
-    ap.add_argument("--scale", type=float, default=None,
-                    help="window half-width in the function's own units; default = half the standard domain "
-                         "(Ackley 32.768, Levy 10, Rosenbrock 7.5, Branin 7.5, Hartmann 0.5)")
-    ap.add_argument("--layout", default="cat_first", choices=["cat_first", "cont_first", "interleaved"],
-                    help="which function coordinates are categorical (irrelevant for Ackley)")
-    ap.add_argument("--transform", default=None, choices=["none", "log1p"],
-                    help="objective transform (default: log1p for Rosenbrock, none otherwise)")
-    ap.add_argument("--perm", default="seed", choices=["seed", "fixed", "none"])
-    ap.add_argument("--seeds", type=int, nargs="+", default=[42, 43])
-    ap.add_argument("--n-init", type=int, default=20)
-    ap.add_argument("--budget", type=int, default=200, help="total evaluations (incl. init)")
-    ap.add_argument("--acq-evals", type=int, default=1000)
-    ap.add_argument("--surrogate-kwargs", default="{}", help='JSON, e.g. \'{"cat_encoding": "native"}\'')
-    ap.add_argument("--tr-kwargs", default="{}",
-                    help='JSON for the trust region, e.g. \'{"fail_tol": 8, "succ_tol": 3}\' '
-                         '(non-default values are added to the result folder name)')
-    ap.add_argument("--optimizer-kwargs", default="{}", help="JSON passed to the optimiser")
-    ap.add_argument("--tag", default="")
-    ap.add_argument("--results-dir", default="results")
-    ap.add_argument("--overwrite", action="store_true")
-    a = ap.parse_args()
-    if a.config:
-        cfg = ExperimentConfig(**json.load(open(a.config)))
-    else:
-        cfg = ExperimentConfig(
-            preset=a.preset, surrogate=a.surrogate, acq=a.acq, optimizer=a.optimizer,
-            trust_region=not a.no_tr, seeds=a.seeds, n_init=a.n_init, budget=a.budget,
-            acq_evals=a.acq_evals, tag=a.tag,
-            surrogate_kwargs=json.loads(a.surrogate_kwargs), optimizer_kwargs=json.loads(a.optimizer_kwargs),
-            tr_kwargs=json.loads(a.tr_kwargs),
-            problem=dict(name=a.problem, cont=a.cont, cat=a.cat, levels=a.levels,
-                         **({} if a.scale is None else {"scale": a.scale}),
-                         **({} if a.transform is None else {"transform": a.transform}),
-                         **({} if a.layout == "cat_first" else {"layout": a.layout}),
-                         **({} if a.perm == "seed" else {"perm": a.perm})))
+    a = parse_args()
+    cfgs = build_configs(assemble_grid(a), a)
+    if not cfgs:
+        sys.exit("nothing selected")
+    tasks, rows = [], []
+    for cfg in cfgs:
+        todo = [s for s in cfg.seeds if a.overwrite or not seed_path(cfg, s, a.results_dir).exists()]
+        rows.append((cfg.problem_tag(), cfg.display_name(), len(cfg.seeds) - len(todo), len(cfg.seeds)))
+        tasks += [(cfg, s) for s in todo]
+    w = max(len(r[1]) for r in rows) + 2
+    print(f"{'problem':44s}{'method'.ljust(w)}{'done':>8s}")
+    for p, m, d, n in rows:
+        print(f"{p:44s}{m.ljust(w)}{f'{d}/{n}':>8s}")
+    print(f"\n{len(tasks)} tasks left of {sum(r[3] for r in rows)}  ({len(cfgs)} experiments)")
+    if a.dry_run or not tasks:
+        return
+    tasks.sort(key=lambda t: -COST_RANK.get(t[0].surrogate, 1))
+    Path(a.results_dir).mkdir(parents=True, exist_ok=True)
+    fail_log = Path(a.results_dir) / "failures.log"
+    n_fail, t_start = 0, time.perf_counter()
+
+    def report(k, cfg, seed, ok, msg, dt):
+        nonlocal n_fail
+        tag = f"[{k}/{len(tasks)}] {cfg.problem['name']} | {cfg.display_name()} | seed {seed}"
+        if ok:
+            print(f"{tag}  done in {dt / 60:.1f} min", flush=True)
+        else:
+            n_fail += 1
+            print(f"{tag}  FAILED (see {fail_log})", flush=True)
+            with open(fail_log, "a") as f:
+                f.write(f"==== {time.strftime('%F %T')} {tag}\n{msg}\n")
+
     try:
-        validate(cfg)
-    except ConfigError as e:
-        sys.exit(f"error: {e}")
-    run(cfg, results_dir=a.results_dir, overwrite=a.overwrite)
+        if a.jobs <= 1:
+            for k, (cfg, s) in enumerate(tasks, 1):
+                report(k, cfg, s, *_task(cfg, s, a.results_dir, a.print_every > 0, a.print_every, a.overwrite))
+        else:
+            threads = max(1, (os.cpu_count() or 1) // a.jobs)
+            with ProcessPoolExecutor(a.jobs, mp_context=mp.get_context("spawn"), initializer=_init_worker,
+                                     initargs=(threads,)) as ex:
+                futs = {ex.submit(_task, cfg, s, a.results_dir, False, 0, a.overwrite): (cfg, s) for cfg, s in tasks}
+                for k, fu in enumerate(as_completed(futs), 1):
+                    cfg, s = futs[fu]
+                    report(k, cfg, s, *fu.result())
+    except KeyboardInterrupt:
+        print("\ninterrupted: finished seeds are saved, re-run the same command to continue", flush=True)
+        sys.exit(130)
+    print(f"\nfinished in {(time.perf_counter() - t_start) / 60:.1f} min, {n_fail} failed task(s)")
+    sys.exit(1 if n_fail else 0)
 
 
 if __name__ == "__main__":

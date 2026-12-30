@@ -1,0 +1,3 @@
+{"surrogate": "GP-Over", "optimizer": "SA", "trust_region": true,
+ "problem": {"name": "Levy", "cont": 3, "cat": 5, "levels": 11},
+ "seeds": "1-2", "tr_kwargs": {"fail_tol": 8, "succ_tol": 3}}

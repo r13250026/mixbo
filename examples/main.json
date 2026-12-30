@@ -1,0 +1,16 @@
+{
+  "shared": {"n_init": 20, "budget": 200, "acq_evals": 1500, "seeds": "1-20"},
+  "problems": [
+    {"name": "Ackley",     "cont": 3, "cat": 5, "levels": 11},
+    {"name": "Levy",       "cont": 3, "cat": 5, "levels": 11},
+    {"name": "Rosenbrock", "cont": 3, "cat": 5, "levels": 11}
+  ],
+  "methods": [
+    {"surrogate": "GP-Trans", "optimizer": "HC"},
+    {"surrogate": "GP-Dict",  "optimizer": "HC"},
+    {"surrogate": "GP-Over",  "optimizer": "HC"},
+    {"surrogate": "TabPFN",   "optimizer": "HC"},
+    {"algorithm": "CoCaBO"},
+    {"algorithm": "Random"}
+  ]
+}

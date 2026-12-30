@@ -1,101 +1,172 @@
 from __future__ import annotations
 
+import numbers
 from dataclasses import dataclass, field, asdict
+from typing import Any, Optional
 
-from .presets import PRESETS
 from .problems import problem_defaults
+from .registry import canonical, class_params, get_class
+from .trust_region import TrustRegion
 
 
 class ConfigError(ValueError):
     """Invalid experiment settings (raised before any result folder is created)."""
 
 
+def parse_seeds(x) -> list:
+    """list | int | "1-20" | "1-5,10" | {"start": 1, "count": 20}  ->  list of ints (ranges include both ends)."""
+    if x is None:
+        return list(range(1, 21))
+    if isinstance(x, numbers.Integral) and not isinstance(x, bool):
+        return [int(x)]
+    if isinstance(x, dict):
+        return list(range(int(x["start"]), int(x["start"]) + int(x["count"])))
+    if isinstance(x, str):
+        out = []
+        for part in x.replace(" ", "").split(","):
+            if not part:
+                continue
+            if "-" in part[1:]:
+                a, b = part.split("-", 1)
+                a, b = int(a), int(b)
+                if b < a:
+                    raise ValueError(f"bad seed range '{part}'")
+                out += list(range(a, b + 1))
+            else:
+                out.append(int(part))
+        return out
+    return [int(v) for v in x]
+
+
+def _fmt(v) -> str:
+    return format(v, "g") if isinstance(v, float) else str(v)
+
+
+def _non_default(kind: str, name: str, kwargs: dict) -> list:
+    """kwargs that differ from the class defaults, sorted (so that defaults never show up in names)."""
+    try:
+        defaults = class_params(get_class(kind, name))
+    except KeyError:
+        defaults = {}
+    return [(k, v) for k, v in sorted(kwargs.items()) if k not in defaults or defaults[k] != v]
+
+
+def _folder(items) -> str:
+    return "_".join(f"{k}{_fmt(v)}" for k, v in items)
+
+
+def _label(items) -> str:
+    return ",".join(f"{k}={_fmt(v)}" for k, v in items)
+
+
 @dataclass
 class ExperimentConfig:
-    # --- method (either a preset, or surrogate/acq/optimizer) ---
-    preset: str | None = None            # "Casmo" | "BODi" | "CoCaBO"
-    surrogate: str = "GP(O)"             # "GP(O)" | "GP(TO)" | "GP(Dict)" | "TabPFN"
+    # --- method ---
+    surrogate: str = "GP-Trans"          # "GP-Over" | "GP-Trans" | "GP-Dict" | "TabPFN"
     acq: str = "EI"
-    optimizer: str = "HC"                # "HC" | "GA" | "SA"
-    algorithm: str = "ModularBO"         # "ModularBO" | "CoCaBO"
-    trust_region: bool = True
+    optimizer: str = "HC"                # "HC" (lock-step, adaptive sigma) | "HC-seq" | "GA" | "SA" | "SRS"
+    algorithm: str = "ModularBO"         # "ModularBO" (surrogate x acq x optimizer) | "CoCaBO" | "Random"
+    trust_region: bool = False
     # --- problem ---
-    problem: dict = field(default_factory=lambda: dict(name="Ackley", cont=3, cat=5, levels=7))
+    problem: dict = field(default_factory=lambda: dict(name="Ackley", cont=3, cat=5, levels=11))
     # --- shared experiment settings ---
-    seeds: list = field(default_factory=lambda: [42, 43])
+    seeds: Any = field(default_factory=lambda: list(range(1, 21)))      # also "1-20", "1-5,10", {"start":1,"count":20}
     n_init: int = 20
     budget: int = 200                    # total evaluations
     budget_includes_init: bool = True    # False -> budget BO iterations *after* the n_init points
-    acq_evals: int = 1000                # acquisition evaluations per BO round (all optimisers)
-    # --- overrides (use sparingly; they change the experiment) ---
+    acq_evals: int = 1500                # acquisition evaluations per BO round (all optimisers)
+    # --- overrides (non-default values appear in the folder name) ---
     surrogate_kwargs: dict = field(default_factory=dict)
     optimizer_kwargs: dict = field(default_factory=dict)
     tr_kwargs: dict = field(default_factory=dict)
-    tag: str = ""                        # extra folder suffix to separate otherwise-identical configs
+    tag: str = ""                        # extra folder suffix
+    label: Optional[str] = None          # legend / report name only (does not change folders)
+
+    def __post_init__(self):
+        self.seeds = parse_seeds(self.seeds)
 
     def resolve(self) -> "ExperimentConfig":
         self.problem = dict(self.problem)
-        for k, v in problem_defaults(self.problem["name"]).items():   # recorded in config.json / folder name
+        for k, v in problem_defaults(self.problem["name"]).items():       # recorded in config.json
             self.problem.setdefault(k, v)
-        if self.preset:
-            p = PRESETS[self.preset]
-            for k in ("algorithm", "surrogate", "acq", "optimizer"):
-                setattr(self, k, p[k] if p[k] is not None else getattr(self, k))
+        self.surrogate = canonical("surrogate", self.surrogate)
+        if self.algorithm == "CoCaBO":
+            self.surrogate = "GP-Over"
+        if self.algorithm == "Random":
+            self.trust_region = False
         return self
 
     @property
     def total_budget(self) -> int:
         return self.budget if self.budget_includes_init else self.budget + self.n_init
 
-    def _surrogate_label(self) -> str:
-        if self.surrogate != "TabPFN":
-            return self.surrogate
-        label = "TabPFN"
-        if self.surrogate_kwargs.get("ei_mode", "bar") == "gaussian":
-            label += "-gauss"
-        enc = self.surrogate_kwargs.get("cat_encoding", "onehot")
-        return label if enc == "onehot" else f"{label}-{enc}"
+    # ---- names ----------------------------------------------------------------------------------
+    def _surrogate_parts(self):
+        name = canonical("surrogate", self.surrogate)
+        kw = dict(self.surrogate_kwargs)
+        label = name
+        if name == "TabPFN":
+            enc = kw.pop("cat_encoding", "native")
+            gauss = kw.pop("ei_mode", "bar") == "gaussian"
+            label = "TabPFN" + ("" if enc == "native" else f"-{enc}") + ("-gauss" if gauss else "")
+        return label, _non_default("surrogate", name, kw)
 
-    def _tr_suffix(self) -> str:
-        """Non-default TR hyper-parameters, e.g. 'fail_tol=8,succ_tol=3' ('' if none or TR is off)."""
-        if not (self.trust_region and self.tr_kwargs):
-            return ""
-        return ",".join(f"{k}={v}" for k, v in sorted(self.tr_kwargs.items()))
+    def _optimizer_parts(self):
+        name = canonical("optimizer", self.optimizer)
+        return name, _non_default("optimizer", name, self.optimizer_kwargs)
 
-    def _opt_suffix(self) -> str:
-        """Non-default optimiser parameters, e.g. 'parallel=True' ('' if none or the optimiser is unused)."""
-        algorithm = PRESETS[self.preset]["algorithm"] if self.preset else self.algorithm   # robust before resolve()
-        if algorithm == "CoCaBO" or not self.optimizer_kwargs:
-            return ""
-        return ",".join(f"{k}={v}" for k, v in sorted(self.optimizer_kwargs.items()))
-
-    def display_name(self) -> str:
-        suf = f"[{self._tr_suffix()}]" if self._tr_suffix() else ""
-        osuf = f"{{{self._opt_suffix()}}}" if self._opt_suffix() else ""
-        if self.preset:
-            native = PRESETS[self.preset]["tr_native"]
-            if self.trust_region:
-                return (self.preset if native else f"{self.preset}+TR") + osuf + suf
-            return f"{self.preset}-noTR" + osuf
-        return (f"{self._surrogate_label()}+{self.acq}+{self.optimizer}" + osuf
-                + ("+TR" if self.trust_region else "") + suf)
+    def _tr_items(self):
+        defaults = class_params(TrustRegion)
+        return [(k, v) for k, v in sorted(self.tr_kwargs.items()) if k not in defaults or defaults[k] != v] \
+            if self.trust_region else []
 
     def method_tag(self) -> str:
-        base = self.preset if self.preset else f"{self._surrogate_label()}__{self.acq}__{self.optimizer}"
-        if self._opt_suffix():
-            base += "-" + self._opt_suffix().replace("=", "").replace(",", "_")
-        tr = f"tr{int(self.trust_region)}" + (f"-{self._tr_suffix().replace('=', '').replace(',', '_')}" if self._tr_suffix() else "")
-        return f"{base}__{tr}" + (f"__{self.tag}" if self.tag else "")
+        if self.algorithm == "Random":
+            return "Random" + (f"__{self.tag}" if self.tag else "")
+        if self.algorithm == "CoCaBO":
+            base = "CoCaBO"
+        else:
+            sl, sk = self._surrogate_parts()
+            ol, ok = self._optimizer_parts()
+            base = (f"{sl}{'-' + _folder(sk) if sk else ''}__{self.acq}__{ol}{'-' + _folder(ok) if ok else ''}")
+        tr = ""
+        if self.trust_region:
+            items = self._tr_items()
+            tr = "__tr" + (f"-{_folder(items)}" if items else "")
+        return base + tr + (f"__{self.tag}" if self.tag else "")
+
+    def display_name(self) -> str:
+        """Legend / report label, e.g. 'GP-Trans+HC+EI', 'GP-Trans+HC+EI+TR[fail_tol=8]', 'CoCaBO', 'Random'."""
+        if self.label:
+            return self.label
+        tr = ""
+        if self.trust_region and self.algorithm != "Random":
+            items = self._tr_items()
+            tr = "+TR" + (f"[{_label(items)}]" if items else "")
+        if self.algorithm == "Random":
+            return "Random"
+        if self.algorithm == "CoCaBO":
+            return "CoCaBO" + tr
+        sl, sk = self._surrogate_parts()
+        ol, ok = self._optimizer_parts()
+        return f"{sl}{'{' + _label(sk) + '}' if sk else ''}+{ol}{'{' + _label(ok) + '}' if ok else ''}+{self.acq}" + tr
 
     def problem_tag(self) -> str:
+        """Problem folder; values equal to the defaults are omitted (Ackley_cont3_cat5_levels11)."""
         p = dict(self.problem)
         name = p.pop("name")
+        d = problem_defaults(name)
+        if p.get("scale") == d["scale"]:
+            p.pop("scale")
+        if p.get("transform", d.get("transform", "none")) == d.get("transform", "none"):
+            p.pop("transform", None)
         perm = p.pop("perm", "seed")
         layout = p.pop("layout", "cat_first")
-        s = name + "_" + "_".join(f"{k}{v}" for k, v in p.items())
+        s = name + "_" + "_".join(f"{k}{_fmt(v)}" for k, v in p.items())
         return s + ("" if perm == "seed" else f"_perm-{perm}") + ("" if layout == "cat_first" else f"_layout-{layout}")
 
     def core_dict(self) -> dict:
         d = asdict(self)
         d.pop("seeds")
+        d.pop("label")
         return d

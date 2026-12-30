@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 
 from .config import ExperimentConfig, ConfigError
-from .registry import build
-from .algorithms import ModularBO, CoCaBO
+from .registry import build, get_class, class_params
+from .algorithms import ModularBO, CoCaBO, RandomSearch
 from .loop import BOLoop
 from .trust_region import TrustRegion
 
@@ -52,7 +52,7 @@ def _env_info() -> dict:
     return info
 
 
-def build_loop(cfg: ExperimentConfig, seed: int, verbose=False) -> BOLoop:
+def build_loop(cfg: ExperimentConfig, seed: int, verbose=False, print_every=10) -> BOLoop:
     """Same seed -> same problem instance and same initial design for every method."""
     ss = np.random.SeedSequence(seed)
     c_init, c_prob, c_sur, c_opt, c_tr = [np.random.default_rng(s) for s in ss.spawn(5)]
@@ -60,31 +60,51 @@ def build_loop(cfg: ExperimentConfig, seed: int, verbose=False) -> BOLoop:
     problem = build("problem", pk.pop("name"), rng=c_prob, **pk)
     space = problem.space
     X_init = space.sample(cfg.n_init, c_init)
-    tr = TrustRegion(space, c_tr, enabled=cfg.trust_region, **cfg.tr_kwargs)
-    acq = build("acquisition", cfg.acq)
-    surrogate = build("surrogate", cfg.surrogate, space, c_sur, **cfg.surrogate_kwargs)
-    if cfg.algorithm == "CoCaBO":
-        alg = CoCaBO(space, c_opt, surrogate, acq, max_evals=cfg.acq_evals, horizon=cfg.total_budget)
+    tr = TrustRegion(space, c_tr, enabled=cfg.trust_region and cfg.algorithm != "Random", **cfg.tr_kwargs)
+    surrogate = None
+    if cfg.algorithm == "Random":
+        alg = RandomSearch(space, c_opt)
+    elif cfg.algorithm == "CoCaBO":
+        surrogate = build("surrogate", "GP-Over", space, c_sur, **cfg.surrogate_kwargs)
+        alg = CoCaBO(space, c_opt, surrogate, build("acquisition", cfg.acq), max_evals=cfg.acq_evals,
+                     horizon=cfg.total_budget)
     else:
+        surrogate = build("surrogate", cfg.surrogate, space, c_sur, **cfg.surrogate_kwargs)
         opt = build("optimizer", cfg.optimizer, space, c_opt, max_evals=cfg.acq_evals, **cfg.optimizer_kwargs)
-        alg = ModularBO(surrogate, acq, opt)
-    loop = BOLoop(problem, alg, tr, X_init, cfg.total_budget, verbose=verbose)
+        alg = ModularBO(surrogate, build("acquisition", cfg.acq), opt)
+    loop = BOLoop(problem, alg, tr, X_init, cfg.total_budget, verbose=verbose, print_every=print_every,
+                  tag=f"{cfg.problem['name']} | {cfg.display_name()} | seed {seed}")
     loop.surrogate = surrogate
     return loop
 
 
+def _check_kwargs(kind, name, kwargs, what):
+    known = set(class_params(get_class(kind, name)))
+    bad = sorted(set(kwargs) - known)
+    if bad:
+        raise ValueError(f"unknown {what} option(s) {bad} for {name}; known: {sorted(known - {'space', 'rng'})}")
+
+
 def validate(cfg: ExperimentConfig) -> None:
     """Fail early (before any folder is created) on invalid settings."""
-    cfg.resolve()
-    pk = dict(cfg.problem)
     try:
+        cfg.resolve()
+        if cfg.algorithm not in ("ModularBO", "CoCaBO", "Random"):
+            raise ValueError(f"unknown algorithm '{cfg.algorithm}' (ModularBO | CoCaBO | Random)")
+        pk = dict(cfg.problem)
         problem = build("problem", pk.pop("name"), rng=np.random.default_rng(0), **pk)
         TrustRegion(problem.space, np.random.default_rng(0), enabled=cfg.trust_region, **cfg.tr_kwargs)
+        if cfg.algorithm == "ModularBO":
+            get_class("acquisition", cfg.acq)
+            _check_kwargs("surrogate", cfg.surrogate, cfg.surrogate_kwargs, "surrogate")
+            _check_kwargs("optimizer", cfg.optimizer, cfg.optimizer_kwargs, "optimizer")
+        elif cfg.algorithm == "CoCaBO":
+            _check_kwargs("surrogate", "GP-Over", cfg.surrogate_kwargs, "surrogate")
     except (ValueError, AssertionError, TypeError, KeyError, NotImplementedError) as e:
         raise ConfigError(str(e)) from e
 
 
-def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=True) -> list:
+def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=True, print_every=10) -> list:
     validate(cfg)
     out_dir = Path(results_dir) / cfg.problem_tag() / cfg.method_tag()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -104,13 +124,9 @@ def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=T
             if verbose:
                 print(f"[skip] {path} exists")
             continue
-        if verbose:
-            print(f"[run] {cfg.problem_tag()} / {cfg.display_name()} / seed {seed}", flush=True)
-        loop = build_loop(cfg, seed, verbose=verbose)
+        loop = build_loop(cfg, seed, verbose=verbose, print_every=print_every)
         res = loop.run()
         res.update(seed=seed, display_name=cfg.display_name(), problem=loop.problem.info(),
                    f_opt=loop.problem.f_opt)
         _atomic_write_json(path, res)
-        if verbose:
-            print(f"  done: best {res['y'].min():.4f}  time {res['total_time']:.1f}s", flush=True)
     return paths
