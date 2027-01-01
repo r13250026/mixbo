@@ -15,6 +15,8 @@ EI is then computed in closed form with ``criterion.ei(logits, best_f, maximize=
   calls predict() about 10 times per BO step.  kv_cache_precision="auto" keeps the cache uncompressed (the package default is
   int8, which changes the predictions).  The cache belongs to one fit(), so every new point is used.
   Models without cache support (v2.6): surrogate_kwargs {"fit_mode": "fit_preprocessors", "kv_cache_precision": null}.
+* inference_precision="float32" (default) on every machine.  The package's "auto" switches to half precision on GPUs and on some
+  server CPUs, which changes the predictions slightly; on other CPUs (Apple's included) it is float32 as well.
 * device="auto": CUDA if available, else CPU.  Apple's MPS is never chosen automatically: it was slower than the CPU in this
   setting (18.2 s against 11.3 s per BO step) and tabpfn-extensions advises against it.  {"device": "mps"} still works.
 
@@ -35,12 +37,14 @@ from .base import Surrogate
 @register("surrogate", "TabPFN")
 class TabPFNSurrogate(Surrogate):
     def __init__(self, space, rng, ei_mode="bar", cat_encoding="native", device="auto",
-                 n_estimators=8, fit_mode="fit_with_cache", kv_cache_precision="auto", **kw):
+                 n_estimators=8, fit_mode="fit_with_cache", kv_cache_precision="auto",
+                 inference_precision="float32", **kw):
         super().__init__(space, rng)
         assert ei_mode in ("bar", "gaussian") and cat_encoding in ("onehot", "ordinal", "native")
         self.ei_mode, self.cat_encoding = ei_mode, cat_encoding
         self.device, self.n_estimators = self._pick(device), n_estimators
-        self.kw = {**kw, "fit_mode": fit_mode, "kv_cache_precision": kv_cache_precision}
+        assert inference_precision in ("float32", "float64", "auto", "autocast")
+        self.kw = {**kw, "fit_mode": fit_mode, "kv_cache_precision": kv_cache_precision, "inference_precision": inference_precision}
         self.kw = {k: v for k, v in self.kw.items() if v is not None}
         self.model, self._const = None, None
 
@@ -84,6 +88,9 @@ class TabPFNSurrogate(Surrogate):
         self._const = bool(np.ptp(y) == 0.0)
         self._y0 = float(y[0])
         kw = dict(self.kw)
+        if kw.get("inference_precision") in ("float32", "float64"):
+            import torch
+            kw["inference_precision"] = getattr(torch, kw["inference_precision"])
         if self.cat_encoding == "native" and self.space.n_cat:
             kw["categorical_features_indices"] = list(range(self.space.n_cont, self.space.dim))
         self.model = TabPFNRegressor(n_estimators=self.n_estimators, device=self.device,
@@ -94,7 +101,7 @@ class TabPFNSurrogate(Surrogate):
     def info(self):
         """Read from the network that was really loaded, not from the package version."""
         out = dict(fit_mode=self.kw.get("fit_mode"), kv_cache_precision=self.kw.get("kv_cache_precision"),
-                   n_estimators=self.n_estimators)
+                   n_estimators=self.n_estimators, weights=self._weights(), precision=self._precision())
         nets, cfgs = getattr(self.model, "models_", None), getattr(self.model, "configs_", None)
         if nets:
             out["n_parameters"] = [int(sum(p.numel() for p in m.parameters())) for m in nets]
@@ -107,6 +114,22 @@ class TabPFNSurrogate(Surrogate):
         except Exception:
             pass
         return out
+
+    def _weights(self):
+        """File name(s) of the checkpoint, resolved by the same functions as in the package's own loader."""
+        path = getattr(self.model, "model_path", "auto")
+        try:
+            from tabpfn.model_loading import resolve_model_path, resolve_model_version
+            path = None if isinstance(path, str) and path == "auto" else path
+            return list(resolve_model_path(path, "regressor", resolve_model_version(path).value)[2])
+        except Exception:                      # e.g. a network passed as an object
+            return None
+
+    def _precision(self):
+        """Precision that was really used: "float32", "float64" or "autocast"."""
+        if getattr(self.model, "use_autocast_", False):
+            return "autocast"
+        return str(getattr(self.model, "forced_inference_dtype_", None) or "float32").replace("torch.", "")
 
     def _full(self, X):
         """(logits, criterion) with matching device/dtype.  The criterion is deep-copied because

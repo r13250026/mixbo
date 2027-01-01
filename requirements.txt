@@ -1,0 +1,8 @@
+# pip install -r requirements.txt
+# Exact versions of your own environment: pip freeze > requirements-lock.txt
+numpy
+scipy
+matplotlib
+torch>=2.1
+tabpfn==10.5.0      # only for the TabPFN surrogate; the version decides the default weights (tabpfn-v3.5-20260909)
+# pyyaml            # only for YAML config files

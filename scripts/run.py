@@ -18,6 +18,7 @@ import argparse
 import json
 import multiprocessing as mp
 import os
+import signal
 import sys
 import time
 import traceback
@@ -105,17 +106,17 @@ def build_configs(grid, a):
     for prob in grid["problems"]:
         for m in grid["methods"]:
             d = {**deepcopy(shared), **deepcopy(m), "problem": dict(prob)}
-            try:
-                cfg = ExperimentConfig(**d)
+            try:                                # filter first: --surrogate-kwargs for TabPFN must not be checked against the GPs
+                cfg = ExperimentConfig(**d).resolve()
+                if a.problems and not any(p.lower() in cfg.problem_tag().lower() for p in a.problems):
+                    continue
+                if a.methods and not any(q.lower() in (cfg.display_name() + " " + cfg.method_tag()).lower() for q in a.methods):
+                    continue
                 validate(cfg)
-            except (ConfigError, TypeError) as e:
+            except (ConfigError, TypeError, KeyError, ValueError) as e:
                 sys.exit(f"error in config (problem {prob}, method {m}): {e}")
             if a.max_seeds:
                 cfg.seeds = cfg.seeds[: a.max_seeds]
-            if a.problems and not any(p.lower() in cfg.problem_tag().lower() for p in a.problems):
-                continue
-            if a.methods and not any(q.lower() in (cfg.display_name() + " " + cfg.method_tag()).lower() for q in a.methods):
-                continue
             cfgs.append(cfg)
     return cfgs
 
@@ -125,8 +126,19 @@ def seed_path(cfg, seed, results_dir):
 
 
 def _init_worker(threads):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)          # Ctrl-C is handled by the main process, which stops the workers
     import torch
     torch.set_num_threads(threads)
+
+
+def _stop_workers(ex):
+    """Stop at once: drop the waiting tasks and end the running ones (their seeds are not saved and will be run again)."""
+    procs = list((getattr(ex, "_processes", None) or {}).values())
+    ex.shutdown(wait=False, cancel_futures=True)
+    for p in procs:
+        p.terminate()
+    for p in procs:
+        p.join(5)
 
 
 def _task(cfg, seed, results_dir, verbose, print_every, overwrite, prefix=""):
@@ -181,10 +193,14 @@ def main():
             threads = max(1, (os.cpu_count() or 1) // a.jobs)
             with ProcessPoolExecutor(a.jobs, mp_context=mp.get_context("spawn"), initializer=_init_worker,
                                      initargs=(threads,)) as ex:
-                futs = {ex.submit(_task, cfg, s, a.results_dir, False, 0, a.overwrite): (cfg, s) for cfg, s in tasks}
-                for k, fu in enumerate(as_completed(futs), 1):
-                    cfg, s = futs[fu]
-                    report(k, cfg, s, *fu.result())
+                try:
+                    futs = {ex.submit(_task, cfg, s, a.results_dir, False, 0, a.overwrite): (cfg, s) for cfg, s in tasks}
+                    for k, fu in enumerate(as_completed(futs), 1):
+                        cfg, s = futs[fu]
+                        report(k, cfg, s, *fu.result())
+                except KeyboardInterrupt:
+                    _stop_workers(ex)
+                    raise
     except KeyboardInterrupt:
         print("\ninterrupted: finished seeds are saved, re-run the same command to continue", flush=True)
         sys.exit(130)

@@ -33,6 +33,10 @@ class Surrogate(ABC):
         """Facts about the fitted model that are stored in the seed file (e.g. which TabPFN weights were loaded)."""
         return {}
 
+    def step_info(self) -> dict:
+        """Facts about the latest fit that are stored with every BO step (GPs: the fitted hyper-parameters)."""
+        return {}
+
     @staticmethod
     def _standardiser(y, n_ref):
         ref = y[:n_ref] if n_ref else y

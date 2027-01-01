@@ -104,6 +104,56 @@ def discover(paths):
     return {k: list(dict.fromkeys(v)) for k, v in out.items()}
 
 
+def run_setup(r):
+    """What has to be the same for all seeds of a method; None = not recorded (older files)."""
+    env, info = r.get("env", {}), r.get("surrogate_info", {})
+    out = {"device": r.get("device"), "torch threads": r.get("torch_threads"), "TabPFN weights": info.get("weights"),
+           "TabPFN precision": info.get("precision")}
+    out.update({k: env.get(k) for k in ("platform", "python", "numpy", "scipy", "torch")})
+    if info.get("n_estimators"):                                     # only TabPFN depends on this package
+        out["tabpfn"] = env.get("tabpfn")
+    return {k: (", ".join(v) if isinstance(v, list) else v) for k, v in out.items()}
+
+
+def seed_ranges(seeds):
+    """[1, 2, 3, 7] -> '1-3,7'"""
+    out = []
+    for s in sorted(seeds):
+        if out and s == out[-1][1] + 1:
+            out[-1][1] = s
+        else:
+            out.append([s, s])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+
+
+def consistency_warnings(M, H):
+    """Different numbers of evaluations (any method); different device / threads / versions within one method; different
+    numpy / scipy / torch between methods.  Devices and threads may differ between methods (TabPFN on a GPU)."""
+    out, longest = [], max(len(r["regret"]) for m in M for r in m["runs"].values())
+    if H < longest:
+        short = [f"{m['name']} seed {seed_ranges([s for s, r in m['runs'].items() if len(r['regret']) < longest])}"
+                 for m in M if any(len(r["regret"]) < longest for r in m["runs"].values())]
+        out.append(f"runs have different lengths: everything is cut to {H} of up to {longest} evaluations (shorter: {'; '.join(short)})")
+
+    def groups(items):
+        g = {}
+        for who, v in items:
+            if v is not None:
+                g.setdefault(v, []).append(who)
+        return g
+    for m in M:
+        for k in dict.fromkeys(k for r in m["runs"].values() for k in r["setup"]):
+            g = groups((s, r["setup"].get(k)) for s, r in m["runs"].items())
+            if len(g) > 1:
+                out.append(f"{m['name']}: {k} differs between seeds: " + "; ".join(f"{v} (seed {seed_ranges(w)})" for v, w in g.items()))
+    for k in ("numpy", "scipy", "torch"):
+        per = [(m["name"], {r["setup"].get(k) for r in m["runs"].values()} - {None}) for m in M]
+        g = groups((n, next(iter(v))) for n, v in per if len(v) == 1)
+        if len(g) > 1:
+            out.append(f"{k} differs between methods: " + "; ".join(f"{v} ({', '.join(w)})" for v, w in g.items()))
+    return out
+
+
 def load_method(d):
     meta = json.load(open(d / "config.json"))
     cfg = meta.get("config", {})
@@ -116,7 +166,7 @@ def load_method(d):
             time=float(r.get("total_time", np.nan)),
             L_h=np.array([s["tr"]["L_h"] for s in st if "tr" in s], float),
             L_x=np.array([s["tr"]["L_x"] for s in st if "tr" in s], float),
-            restarts=int(r.get("n_restarts", 0)))
+            restarts=int(r.get("n_restarts", 0)), setup=run_setup(r))
     return dict(name=meta.get("display_name", d.name), dir=d, runs=runs, cfg=cfg,
                 tr=bool(cfg.get("trust_region", False)), n_cat=int(cfg.get("problem", {}).get("cat", 0)))
 
@@ -220,6 +270,11 @@ def report_problem(prob_dir, dirs, a, fig_dir):
         m["time"] = np.array([m["runs"][s]["time"] for s in seeds])
     names = [m["name"] for m in M]
     header(rep, M, H, prob_dir)
+    warn = consistency_warnings(M, H)
+    if warn:
+        rep("\n!! WARNING: the runs were not made under the same conditions")
+        for t in warn:
+            rep(f"   - {t}")
 
     ms = lambda x: (np.mean(x), np.median(x), np.std(x, ddof=1) / np.sqrt(len(x)) if len(x) > 1 else np.nan,
                     np.std(x, ddof=1) if len(x) > 1 else np.nan)

@@ -195,6 +195,18 @@ class GPSurrogate(Surrogate):
     def hyperparameters(self) -> dict:
         return {k: v.numpy().tolist() for k, v in self.hp.items()}
 
+    def step_info(self) -> dict:
+        """4 significant digits; the 128 dictionary lengthscales of GP-Dict are summarised as [min, median, max]."""
+        r = lambda v: float(f"{float(v):.4g}")
+        out = {}
+        for k, v in self.hp.items():
+            v = v.numpy()
+            if k == "ls_d":
+                out[k] = [r(v.min()), r(np.median(v)), r(v.max())]
+            else:
+                out[k] = r(v) if v.ndim == 0 else [r(u) for u in v]
+        return dict(hp=out)
+
 
 @register("surrogate", "GP-Over")
 class GPOverlap(GPSurrogate):

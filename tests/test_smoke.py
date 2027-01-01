@@ -157,6 +157,7 @@ def test_tabpfn_bar_ei_matches_analytic_gaussian():
     assert TabPFNSurrogate(sp, rng).cat_encoding == "native"                                     # native is the default
     TabPFNSurrogate(sp, np.random.default_rng(1)).fit(X, rng.random(30)); kw = seen[-1]
     assert (kw["fit_mode"], kw["kv_cache_precision"], kw["n_estimators"]) == ("fit_with_cache", "auto", 8)
+    assert kw["inference_precision"] is torch.float32                                            # same precision on every machine
     assert kw["device"] == ("cuda" if torch.cuda.is_available() else "cpu")                      # never MPS by default
     TabPFNSurrogate(sp, np.random.default_rng(1), device="mps", kv_cache_precision=None).fit(X, rng.random(30))
     assert seen[-1]["device"] == "mps" and "kv_cache_precision" not in seen[-1]
@@ -476,6 +477,55 @@ def test_titles_legend_styles_and_progress():
         cfgp = Path(d) / "one.json"; cfgp.write_text(json.dumps({"surrogate": "GP-Over", **fast, "seeds": "3", "surrogate_kwargs": dict(n_steps=5, n_restarts=1)}))
         out = _cli(ROOT / "scripts" / "run.py", cfgp, "--results-dir", d + "/x", "--print-every", "2").stdout
         assert "[1/1] seed 3 | Ackley (c3k5) | GP-Over" in out and "| cpu" in out and "    3      8/10" in out and "seed 3 done" in out, out
+
+
+def test_ctrl_c_stops_parallel_runs_and_filter_comes_before_validation():
+    import os
+    import signal
+    import time
+    if os.name != "posix":
+        print("  (skipped: posix only)"); return
+    with tempfile.TemporaryDirectory() as d:
+        cmd = [sys.executable, str(ROOT / "scripts" / "run.py"), str(ROOT / "examples" / "main.json"), "--problems", "Func2C", "--methods", "GP-Over",
+               "--n-init", "5", "--budget", "15", "--jobs", "2", "--results-dir", d]
+        done = lambda: len(list(Path(d).glob("*/*/seed_*.json")))
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        try:
+            t0 = time.time()
+            while done() < 1 and time.time() - t0 < 120:
+                time.sleep(0.2)
+            os.killpg(p.pid, signal.SIGINT)                                             # what the terminal does on Ctrl-C
+            out, _ = p.communicate(timeout=20)
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+        assert p.returncode == 130 and "interrupted" in out, out
+        n = done(); time.sleep(3)
+        assert 1 <= n == done() < 20
+        r = _cli(ROOT / "scripts" / "run.py", ROOT / "examples" / "main.json", "--methods", "TabPFN", "--surrogate-kwargs",
+                 '{"device": "cpu"}', "--dry-run", "--results-dir", d)                  # the GPs have no "device" option
+        assert "TabPFN" in r.stdout and "error" not in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+def test_gp_hyperparameters_are_stored_and_compare_warns_about_mixed_runs():
+    spec = importlib.util.spec_from_file_location("cmp2", ROOT / "scripts" / "compare.py")
+    cm = importlib.util.module_from_spec(spec); spec.loader.exec_module(cm)
+    with tempfile.TemporaryDirectory() as d:
+        for kw, keys in ((dict(surrogate="GP-Trans"), {"ls_x", "outputscale", "noise", "ell"}), (dict(surrogate="GP-Dict"), {"ls_x", "outputscale", "noise", "ls_d"}),
+                         (dict(algorithm="CoCaBO"), {"ls_x", "outputscale", "noise"})):
+            fs = run(_small(**kw, seeds="1-3"), results_dir=d, verbose=False)
+            hp = json.load(open(fs[0]))["steps"][-1]["hp"]
+            assert set(hp) == keys and len(hp["ls_x"]) == 3 and len(hp.get("ls_d", [0] * 3)) == 3
+        prob = next(p for p in Path(d).iterdir() if p.is_dir())
+        load = lambda: [cm.load_method(q) for q in sorted(prob.iterdir())]
+        assert cm.consistency_warnings(load(), 14) == []
+        r = json.load(open(fs[2])); r["best_so_far"] = r["best_so_far"][:10]; r["device"] = "mps"; r["env"]["torch"] = "0.0"
+        fs[2].write_text(json.dumps(r))
+        w = cm.consistency_warnings(load(), 10)
+        assert len(w) == 3 and "cut to 10 of up to 14" in w[0] and "CoCaBO seed 3" in w[0] and "device" in w[1] and "torch" in w[2], w
+        r.pop("env"); r.pop("torch_threads"); r["device"] = "cpu"; fs[2].write_text(json.dumps(r))         # files of older versions
+        assert len(cm.consistency_warnings(load(), 10)) == 1
+    assert cm.seed_ranges([21, 22, 23, 30]) == "21-23,30"
 
 
 if __name__ == "__main__":

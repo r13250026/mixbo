@@ -36,7 +36,7 @@ class ModularBO(Algorithm):
         self.acq.update(self.surrogate, float(np.min(y)))
         x = self.optimizer.optimize(self.acq, X, tr)
         t2 = time.perf_counter()
-        self._stats = dict(fit_time=t1 - t0, acq_time=t2 - t1, **self.optimizer.stats())
+        self._stats = dict(fit_time=t1 - t0, acq_time=t2 - t1, **self.optimizer.stats(), **self.surrogate.step_info())
         return x
 
     def stats(self):
@@ -84,7 +84,7 @@ class CoCaBO(Algorithm):
         else:
             x = z[None, :]
         t2 = time.perf_counter()
-        self._stats = dict(fit_time=t1 - t0, acq_time=t2 - t1, **self.search.stats())
+        self._stats = dict(fit_time=t1 - t0, acq_time=t2 - t1, **self.search.stats(), **self.surrogate.step_info())
         return x
 
     def observe(self, x, y_new):

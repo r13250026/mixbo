@@ -5,7 +5,7 @@ all methods share the problem instance and the initial design of a seed).
 
 ## Quick start
 ```bash
-pip install numpy scipy torch matplotlib            # tabpfn only for the TabPFN surrogate
+pip install -r requirements.txt                     # tabpfn is only needed for the TabPFN surrogate
 python tests/test_smoke.py                          # a few minutes
 python scripts/run.py examples/main.json --dry-run  # what is done / what is left
 python scripts/run.py examples/main.json --jobs 2   # run everything that is missing (Ctrl-C and re-run to resume)
@@ -50,11 +50,13 @@ surrogates share optimizer, acquisition and TR setting, the legend shows only th
 its title; otherwise full names.  `--title short` gives `Ackley (c3k5)` instead of `Ackley (8D: 3 cont. + 5 cat.)`.
 
 `run.py` prints the device of every method: the GPs run on CPU in float64, TabPFN picks CUDA if available, else CPU
-(`--surrogate-kwargs '{"device": "mps"}'` forces Apple's GPU, which was slower).  Do not compare run times across devices.
-Each seed file stores `device`, `env` (package versions), `torch_threads` and `surrogate_info` (for TabPFN: architecture and number of parameters of
-the network that was really loaded, cache settings).
+(`--methods TabPFN --surrogate-kwargs '{"device": "mps"}'` forces Apple's GPU, which was slower).  Do not compare run times across devices.
+Each seed file stores `device`, `env` (package versions), `torch_threads` and `surrogate_info` (for TabPFN: weights file, precision, architecture
+and number of parameters of the network that was really loaded, cache settings).  Every BO step of a GP stores the fitted hyper-parameters in `hp` (`ls_x`,
+`outputscale`, `noise`, `ell`; `ls_d` as min / median / max).
 **Reproducibility:** the same seed gives the same run only with the same machine, device, package versions, thread count and cache settings.  Tiny numerical
 differences can change one chosen point and then the rest of the path.  `--jobs N` divides the threads among the workers, so keep it fixed.
+`compare.py` prints a warning if runs differ in length, device, threads, package versions or TabPFN weights / precision.
 Filters: `--methods`, `--exclude`, `--baseline`.
 
 ## Test problems
@@ -110,6 +112,7 @@ The methods here are *the papers' kernels in one framework*, not the authors' co
 | **TabPFN** | | | |
 | EI | - | `bardist.ei` of the package | the same function, fitted on -y |
 | acquisition search (tabpfn-extensions) | - | 2048 samples + 3 rounds of local samples, continuous variables only | `HC` |
+| precision | - | half precision on GPUs and some server CPUs | float32 |
 | cache | - | off by default; int8 when switched on | on, uncompressed; predictions changed by at most 0.04% of SD(y) |
 
 The success threshold of the trust region (1e-3 relative) is also our choice.  Part of TabPFN's EI comes from the far tail of the predicted distribution
