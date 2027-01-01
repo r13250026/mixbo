@@ -1,7 +1,7 @@
 """Casmopolitan-style trust region (Hamming ball on categorical + TuRBO box on continuous).
 
 Parameters follow the Casmopolitan appendix:
-  categorical: L_h in {0..n_cat}, L_h0 = 0.8 * n_cat (inferred from 20/25 and 40/50), L_h_min = 0
+  categorical: L_h in {0..n_cat}, L_h0 = min(20, n_cat) (20 = default of the official code; the paper caps L_h at n_cat), L_h_min = 0
   continuous : L_x0 = 0.8, L_x_min = 0.5**7, L_x_max = 1.6 (TuRBO defaults), box side length L_x
   shared     : succ_tol = 2, fail_tol = 40, alpha_s = 0.667 (alpha_e = 1/alpha_s)
 One success/failure signal drives both regions; restart when either hits its minimum.
@@ -15,7 +15,7 @@ import numpy as np
 
 
 class TrustRegion:
-    def __init__(self, space, rng, enabled=True, L_h0_frac=0.8, L_x0=0.8, L_x_min=0.5 ** 7,
+    def __init__(self, space, rng, enabled=True, L_h0=20, L_x0=0.8, L_x_min=0.5 ** 7,
                  L_x_max=1.6, succ_tol=2, fail_tol=40, alpha_s=0.667, success_rel=1e-3,
                  restart="random"):
         if restart != "random":
@@ -23,7 +23,7 @@ class TrustRegion:
         self.space, self.rng, self.enabled = space, rng, enabled
         self.L_h_min, self.L_h_max = 0, space.n_cat
         lo = 1 if space.n_cat else 0
-        self.L_h0 = int(np.clip(round(L_h0_frac * space.n_cat), lo, space.n_cat))
+        self.L_h0 = int(np.clip(L_h0, lo, space.n_cat))
         self.L_x0, self.L_x_min, self.L_x_max = L_x0, L_x_min, L_x_max
         self.succ_tol, self.fail_tol = succ_tol, fail_tol
         self.alpha_s, self.alpha_e = alpha_s, 1.0 / alpha_s

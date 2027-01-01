@@ -110,15 +110,15 @@ def test_dimension_level_validation_and_layout():
 def test_tr_project_and_contains():
     sp = SearchSpace(3, [7] * 5); rng = np.random.default_rng(0)
     tr = TrustRegion(sp, rng); X0 = sp.sample(20, rng); tr.begin_window(X0, rng.random(20))
-    assert tr.L_h == 4
+    assert tr.L_h == 5 and TrustRegion(SearchSpace(1, [3] * 25), rng).L_h0 == 20     # min(20, n_cat)
     for _ in range(50):
         P = tr.project(sp.sample(100, rng))
         assert tr.contains(P).all() and (sp.hamming(P, tr.center()) <= tr.L_h).all() and tr.contains(tr.sample(100)).all()
     flag = False
-    for _ in range(3 * 40):
+    for _ in range(4 * 40):                                                          # 5 -> 3 -> 2 -> 1 -> 0
         flag = tr.update(X0[0], 1e9)
     assert flag and tr.L_h == 0
-    assert len(tr.restart(20)) == 20 and tr.L_h == 4 and tr.n_restarts == 1
+    assert len(tr.restart(20)) == 20 and tr.L_h == 5 and tr.n_restarts == 1
 
 
 def test_kernels_psd_and_predict():
@@ -143,8 +143,10 @@ def test_tabpfn_bar_ei_matches_analytic_gaussian():
     centers = (borders[1:] + borders[:-1]) / 2; width = borders[1] - borders[0]; S = 1.5
     mfun = lambda X: -(2.0 * X[:, 0] - 0.5 * X[:, 3])
 
+    seen = []
+
     class FakeReg:
-        def __init__(self, **kw): self.kw = kw
+        def __init__(self, **kw): self.kw = kw; seen.append(kw)
         def fit(self, X, y): return self
         def predict(self, X, output_type="full"):
             m = torch.as_tensor(mfun(np.asarray(X)))[:, None]
@@ -153,6 +155,11 @@ def test_tabpfn_bar_ei_matches_analytic_gaussian():
     tabpfn.TabPFNRegressor = FakeReg
     sp = SearchSpace(3, [7] * 5); rng = np.random.default_rng(0); X = sp.sample(30, rng)
     assert TabPFNSurrogate(sp, rng).cat_encoding == "native"                                     # native is the default
+    TabPFNSurrogate(sp, np.random.default_rng(1)).fit(X, rng.random(30)); kw = seen[-1]
+    assert (kw["fit_mode"], kw["kv_cache_precision"], kw["n_estimators"]) == ("fit_with_cache", "auto", 8)
+    assert kw["device"] == ("cuda" if torch.cuda.is_available() else "cpu")                      # never MPS by default
+    TabPFNSurrogate(sp, np.random.default_rng(1), device="mps", kv_cache_precision=None).fit(X, rng.random(30))
+    assert seen[-1]["device"] == "mps" and "kv_cache_precision" not in seen[-1]
     for mode in ("bar", "gaussian"):
         sur = TabPFNSurrogate(sp, np.random.default_rng(1), ei_mode=mode); sur.fit(X, rng.random(30))
         Xt = sp.sample(25, rng); mu, sd = sur.predict(Xt)
@@ -166,8 +173,30 @@ def test_tabpfn_bar_ei_matches_analytic_gaussian():
 def test_hc_defaults_and_variants():
     sp = SearchSpace(3, [7] * 5); r = np.random.default_rng(0)
     h = build("optimizer", "HC", sp, r); s = build("optimizer", "HC-seq", sp, r)
-    assert (h.parallel, h.adaptive_sigma, h.n_starts, h.perturb_frac, h.n_halvings) == (True, True, 4, 0.1, 4)
-    assert (s.parallel, s.adaptive_sigma, s.n_starts) == (False, True, 4)
+    assert (h.parallel, h.adaptive_sigma, h.n_starts, h.perturb_frac, h.n_halvings) == (True, True, 5, 0.1, 4)
+    assert (s.parallel, s.adaptive_sigma, s.n_starts) == (False, True, 5)
+    c = ExperimentConfig()
+    assert (c.n_init, c.total_budget, c.acq_evals, h.max_evals, h.n_pool) == (20, 220, 2000, 2000, 100)
+    m = json.load(open(ROOT / "examples" / "main.json"))["shared"]
+    assert (m["n_init"], m["budget"], m["acq_evals"]) == (20, 220, 2000)
+
+
+def test_cocabo_gamma_and_shared_continuous_climb():
+    import math
+    from mixbo.optimizers import ContinuousSearch
+    loop = build_loop(ExperimentConfig(algorithm="CoCaBO"), 1); alg = loop.algorithm
+    g = 200 * 2 / 3                                                                              # 2/3 of the BO steps
+    assert np.allclose(alg.gamma, [math.sqrt(11 * math.log(11) / ((math.e - 1) * g))] * 5)
+    assert (alg.search.max_evals, alg.search.n_pool, alg.search.n_starts) == (2000, 500, 5)
+    for sp in (SearchSpace(3, [7] * 5), SearchSpace(2, [3, 5])):
+        X, y, acq = _fitted_gp(sp, problem=lambda Z: ((Z[:, :sp.n_cont] - 0.37) ** 2).sum(1) + (Z[:, sp.n_cont:] != 1).sum(1))
+        for enabled in (True, False):
+            tr = TrustRegion(sp, np.random.default_rng(2), enabled=enabled); tr.begin_window(X, y)
+            cat = tr.project(sp.sample(1, np.random.default_rng(5)))[0, sp.n_cont:]
+            o = ContinuousSearch(sp, np.random.default_rng(3)); x = o.optimize(acq, X, tr, cat_row=cat)
+            Z = np.vstack(o._cx)
+            assert (Z[:, sp.n_cont:] == cat).all() and (x[0, sp.n_cont:] == cat).all() and tr.contains(x).all()   # categories stay fixed
+            assert 500 < o.n_evals <= 2000 and float(acq(x)[0]) >= np.concatenate(o._cs)[:500].max() - 1e-12
 
 
 def test_optimizers_budget_calls_and_trust_region():
@@ -232,8 +261,8 @@ def test_names_defaults_and_validation():
     assert c.display_name() == "GP-Over+SA+EI+TR[fail_tol=8,succ_tol=3]"
     assert mk(surrogate="GP-Over", optimizer="SA", tr_kwargs=dict(fail_tol=8)).method_tag() == "GP-Over__EI__SA"        # TR off -> ignored
     assert mk(trust_region=True, tr_kwargs=dict(fail_tol=40)).method_tag().endswith("__tr")                             # default value -> no suffix
-    assert mk(optimizer="HC", optimizer_kwargs=dict(n_starts=5)).method_tag() == "GP-Trans__EI__HC-n_starts5"
-    assert mk(optimizer="HC", optimizer_kwargs=dict(parallel=True, n_starts=4)).method_tag() == "GP-Trans__EI__HC"      # defaults vanish
+    assert mk(optimizer="HC", optimizer_kwargs=dict(n_starts=8)).method_tag() == "GP-Trans__EI__HC-n_starts8"
+    assert mk(optimizer="HC", optimizer_kwargs=dict(parallel=True, n_starts=5)).method_tag() == "GP-Trans__EI__HC"      # defaults vanish
     assert mk(surrogate="TabPFN").method_tag() == "TabPFN__EI__HC"
     assert mk(surrogate="TabPFN", surrogate_kwargs=dict(cat_encoding="onehot")).method_tag() == "TabPFN-onehot__EI__HC"
     assert mk(surrogate="TabPFN", surrogate_kwargs=dict(ei_mode="gaussian")).display_name() == "TabPFN-gauss+HC+EI"
@@ -266,6 +295,7 @@ def test_all_combinations_run_and_resume():
             paths = run(cfg, results_dir=d, verbose=False)
             r = json.load(open(paths[0]))
             assert len(r["y"]) == 14 and len(r["steps"]) == 6 and all(st.get("acq_evals", 0) <= 150 for st in r["steps"])
+            assert r["torch_threads"] >= 1 and r["env"]["torch"] and r["surrogate_info"] == {}
             assert r["best_so_far"][-1] <= min(r["y"][:8]) + 1e-12
         rnd = json.load(open(run(_small(algorithm="Random"), results_dir=d, verbose=False)[0]))
         assert rnd["phase"].count("bo") == 6 and "tr" in rnd["steps"][0]

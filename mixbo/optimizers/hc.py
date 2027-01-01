@@ -1,5 +1,5 @@
 """Batched multi-start hill climbing (steepest ascent) on the mixed space.  DEFAULTS: lock-step starts, adaptive sigma
-(perturb_frac=0.1, 4 halvings), 4 starts (use acq_evals ~1500: each start needs roughly 500 evaluations to converge).
+(perturb_frac=0.1, 4 halvings), 5 starts with acq_evals = 2000 (about 400 evaluations per start; raise both together).
 
 One step evaluates *all* feasible Hamming-1 neighbours plus ``n_cont_perturb`` Gaussian perturbations of
 the continuous part in a single batch, and moves to the best if it improves.  Starts: the TR centre plus
@@ -19,7 +19,7 @@ from .base import AcqOptimizer
 
 @register("optimizer", "HC")
 class HillClimbing(AcqOptimizer):
-    def __init__(self, space, rng, max_evals=1500, n_pool=100, n_starts=4, n_cont_perturb=10,
+    def __init__(self, space, rng, max_evals=2000, n_pool=100, n_starts=5, n_cont_perturb=10,
                  perturb_frac=0.1, parallel=True, adaptive_sigma=True, n_halvings=4, **kw):
         self.n_pool, self.n_starts, self.parallel = n_pool, n_starts, bool(parallel)
         self.adaptive_sigma, self.n_halvings = bool(adaptive_sigma), int(n_halvings)
@@ -150,5 +150,5 @@ class HillClimbing(AcqOptimizer):
 class HillClimbingSeq(HillClimbing):
     """Same climb, but the starts are climbed one after the other (one predict() per start and step)."""
 
-    def __init__(self, space, rng, max_evals=1500, parallel=False, **kw):
+    def __init__(self, space, rng, max_evals=2000, parallel=False, **kw):
         super().__init__(space, rng, max_evals=max_evals, parallel=parallel, **kw)

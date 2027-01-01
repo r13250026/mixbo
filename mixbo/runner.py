@@ -52,6 +52,15 @@ def _env_info() -> dict:
     return info
 
 
+def _torch_threads():
+    """Part of every seed file: the thread count can change the last digits, and with them the path of a run."""
+    try:
+        import torch
+        return torch.get_num_threads()
+    except ImportError:
+        return None
+
+
 def device_of(cfg: ExperimentConfig) -> str:
     """Device of the surrogate: "cpu", "mps", "cuda:0"."""
     if cfg.algorithm == "Random":
@@ -75,7 +84,7 @@ def build_loop(cfg: ExperimentConfig, seed: int, verbose=False, print_every=10, 
     elif cfg.algorithm == "CoCaBO":
         surrogate = build("surrogate", "GP-Over", space, c_sur, **cfg.surrogate_kwargs)
         alg = CoCaBO(space, c_opt, surrogate, build("acquisition", cfg.acq), max_evals=cfg.acq_evals,
-                     horizon=cfg.total_budget)
+                     n_bo_steps=cfg.total_budget - cfg.n_init)
     else:
         surrogate = build("surrogate", cfg.surrogate, space, c_sur, **cfg.surrogate_kwargs)
         opt = build("optimizer", cfg.optimizer, space, c_opt, max_evals=cfg.acq_evals, **cfg.optimizer_kwargs)
@@ -135,6 +144,7 @@ def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=T
         loop = build_loop(cfg, seed, verbose=verbose, print_every=print_every, prefix=prefix)
         res = loop.run()
         res.update(seed=seed, device=device_of(cfg), display_name=cfg.display_name(), problem=loop.problem.info(),
-                   f_opt=loop.problem.f_opt)
+                   f_opt=loop.problem.f_opt, env=_env_info(), torch_threads=_torch_threads(),
+                   surrogate_info=loop.surrogate.info() if loop.surrogate is not None else {})
         _atomic_write_json(path, res)
     return paths

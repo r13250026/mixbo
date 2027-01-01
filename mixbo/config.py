@@ -76,9 +76,9 @@ class ExperimentConfig:
     # --- shared experiment settings ---
     seeds: Any = field(default_factory=lambda: list(range(1, 21)))      # also "1-20", "1-5,10", {"start":1,"count":20}
     n_init: int = 20
-    budget: int = 200                    # total evaluations
+    budget: int = 220                    # total evaluations: 20 initial points + 200 BO steps
     budget_includes_init: bool = True    # False -> budget BO iterations *after* the n_init points
-    acq_evals: int = 1500                # acquisition evaluations per BO round (all optimisers)
+    acq_evals: int = 2000                # cap on acquisition evaluations per BO round (all methods)
     # --- overrides (non-default values appear in the folder name) ---
     surrogate_kwargs: dict = field(default_factory=dict)
     optimizer_kwargs: dict = field(default_factory=dict)

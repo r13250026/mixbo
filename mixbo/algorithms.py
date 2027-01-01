@@ -45,20 +45,22 @@ class ModularBO(Algorithm):
 
 class CoCaBO(Algorithm):
     """CoCaBO(+TR): one EXP3 agent per categorical variable picks h; the continuous part is then
-    optimised for fixed h with GP-Over + EI.  Differences from the original paper: EI instead of UCB,
-    gradient-free continuous search, lambda fixed at 0.5 (via GP-Over), and h is repaired into the
-    trust region with tr.project (EXP3 is then updated with the arms actually played).
+    optimised for fixed h with GP-Over + EI.  With the same GP, EI and continuous climb as GP-Over+HC, the two differ
+    in how the categories are chosen (and in the size of the starting pool, see ContinuousSearch).
 
-    PROVISIONAL: the reward definition and gamma are NOT in the paper text we have (appendix missing).
-    Reward here = min-max-normalised negative y (running range); gamma = sqrt(K ln K / ((e-1) T)).
-    Verify against the official code before reporting results.
+    * reward (paper): the value just observed, min-max normalised to [0, 1] over the values seen by the bandit.  The
+      official code uses the best value so far of the category, not normalised.
+    * gamma = min(1, sqrt(K ln K / ((e-1) g))), g = 2/3 * number of BO steps (official code; not given in the paper).
+    * EI instead of UCB, gradient-free continuous search, lambda fixed at 0.5 (via GP-Over), GP refitted every step.
+    * with a trust region, h is repaired with tr.project and EXP3 is updated with the arms actually played.
     """
 
-    def __init__(self, space, rng, surrogate, acq, max_evals=1000, horizon=200):
+    def __init__(self, space, rng, surrogate, acq, max_evals=2000, n_bo_steps=200):
         self.space, self.rng, self.surrogate, self.acq = space, rng, surrogate, acq
         self.search = ContinuousSearch(space, rng, max_evals=max_evals)
         self.logw = [np.zeros(L) for L in space.cat_levels]
-        self.gamma = [min(1.0, math.sqrt(L * math.log(L) / ((math.e - 1) * horizon))) for L in space.cat_levels]
+        g = max(1.0, 2.0 * n_bo_steps / 3.0)
+        self.gamma = [min(1.0, math.sqrt(L * math.log(L) / ((math.e - 1) * g))) for L in space.cat_levels]
         self.y_lo, self.y_hi = np.inf, -np.inf
         self._stats = {}
 

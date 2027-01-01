@@ -42,7 +42,7 @@ def main():
     ap.add_argument("--levels", type=int, default=11)
     ap.add_argument("--n-train", type=int, default=100)
     ap.add_argument("--trials", type=int, default=20)
-    ap.add_argument("--acq-evals", type=int, default=1500)
+    ap.add_argument("--acq-evals", type=int, default=2000)
     ap.add_argument("--tr", action="store_true", help="use a trust region (default: optimise over the whole space)")
     ap.add_argument("--optimizers", nargs="+",
                     default=["HC", "HC-seq", "GA", "SA", "SRS"])

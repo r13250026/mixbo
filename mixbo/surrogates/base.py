@@ -29,6 +29,10 @@ class Surrogate(ABC):
         formula on predict()'s (mean, std)."""
         return None
 
+    def info(self) -> dict:
+        """Facts about the fitted model that are stored in the seed file (e.g. which TabPFN weights were loaded)."""
+        return {}
+
     @staticmethod
     def _standardiser(y, n_ref):
         ref = y[:n_ref] if n_ref else y

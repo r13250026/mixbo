@@ -1,5 +1,5 @@
 {
-  "shared": {"n_init": 20, "budget": 200, "acq_evals": 1500, "seeds": "1-20"},
+  "shared": {"n_init": 20, "budget": 220, "acq_evals": 2000, "seeds": "21-40"},
   "problems": [
     {"name": "Ackley",     "cont": 3, "cat": 5, "levels": 11},
     {"name": "Levy",       "cont": 3, "cat": 5, "levels": 11},
