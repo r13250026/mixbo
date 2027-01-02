@@ -39,8 +39,11 @@ class GPSurrogate(Surrogate):
     def __init__(self, space, rng, cat_kernel="overlap", mix="cocabo", lam=0.5, m=128,
                  n_restarts=3, n_steps=100, lr=0.1, jitter=1e-6,
                  ls_x_bounds=(0.01, 0.5), outputscale_bounds=(0.5, 5.0), noise_bounds=(1e-5, 0.1),
-                 ell_bounds=(0.01, 20.0), ls_d_bounds=(0.05, 100.0)):
+                 ell_bounds=(0.01, 20.0), ls_d_bounds=(0.05, 100.0), standardize="all"):
         super().__init__(space, rng)
+        if standardize not in ("all", "init"):
+            raise ValueError(f"standardize must be 'all' or 'init', got {standardize!r}")
+        self.standardize = standardize      # mean / SD of y: "all" points seen so far (new at every fit) | "init"ial design only
         assert cat_kernel in ("overlap", "transformed", "dict") and mix in ("cocabo", "product")
         self.cat_kernel, self.mix, self.lam, self.m = cat_kernel, mix, lam, m
         self.n_restarts, self.n_steps, self.lr, self.jitter = n_restarts, n_steps, lr, jitter
@@ -133,7 +136,7 @@ class GPSurrogate(Surrogate):
     # ---- fit / predict --------------------------------------------------
     def fit(self, X, y, n_ref=None):
         X, y = np.asarray(X, float), np.asarray(y, float)
-        self.ymean, self.ystd = self._standardiser(y, n_ref)
+        self.ymean, self.ystd = self._standardiser(y, n_ref if self.standardize == "init" else None)
         yt = torch.as_tensor((y - self.ymean) / self.ystd, dtype=DT)
         if self.cat_kernel == "dict":
             self._A = torch.as_tensor(self._sample_dictionary())
@@ -194,6 +197,9 @@ class GPSurrogate(Surrogate):
 
     def hyperparameters(self) -> dict:
         return {k: v.numpy().tolist() for k, v in self.hp.items()}
+
+    def info(self) -> dict:
+        return dict(standardize=self.standardize)
 
     def step_info(self) -> dict:
         """4 significant digits; the 128 dictionary lengthscales of GP-Dict are summarised as [min, median, max]."""

@@ -5,7 +5,14 @@
     {"name": "Levy",       "cont": 3, "cat": 5, "levels": 11},
     {"name": "Rosenbrock", "cont": 3, "cat": 5, "levels": 11},
     {"name": "Func2C"},
-    {"name": "Func3C"}
+    {"name": "Func3C"},
+    {"name": "Branin",         "cont": 1, "cat": 1, "levels": 11},
+    {"name": "Hartmann",       "cont": 3, "cat": 3, "levels": 11},
+    {"name": "Rastrigin",      "cont": 3, "cat": 5, "levels": 11},
+    {"name": "Powell",         "cont": 3, "cat": 5, "levels": 11},
+    {"name": "DixonPrice",     "cont": 3, "cat": 5, "levels": 11},
+    {"name": "Michalewicz",    "cont": 3, "cat": 5, "levels": 11},
+    {"name": "StyblinskiTang", "cont": 3, "cat": 5, "levels": 11}
   ],
   "methods": [
     {"surrogate": "GP-Trans", "optimizer": "HC"},

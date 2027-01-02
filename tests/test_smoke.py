@@ -296,7 +296,7 @@ def test_all_combinations_run_and_resume():
             paths = run(cfg, results_dir=d, verbose=False)
             r = json.load(open(paths[0]))
             assert len(r["y"]) == 14 and len(r["steps"]) == 6 and all(st.get("acq_evals", 0) <= 150 for st in r["steps"])
-            assert r["torch_threads"] >= 1 and r["env"]["torch"] and r["surrogate_info"] == {}
+            assert r["torch_threads"] >= 1 and r["env"]["torch"] and r["surrogate_info"] == ({} if cfg.algorithm == "Random" else {"standardize": "all"})
             assert r["best_so_far"][-1] <= min(r["y"][:8]) + 1e-12
         rnd = json.load(open(run(_small(algorithm="Random"), results_dir=d, verbose=False)[0]))
         assert rnd["phase"].count("bo") == 6 and "tr" in rnd["steps"][0]
@@ -394,6 +394,15 @@ def test_compare_report_figures_filters_and_across_problems():
         out2 = _cli(script, res / "Levy_cont3_cat5_levels11", "--exclude", "fail_tol").stdout
         assert "fail_tol" not in out2 and "trust region activity" not in out2 and "share of runs" not in out2          # hidden by default
         assert "Friedman" not in _cli(script, res / "Levy_cont3_cat5_levels11", "--methods", "Random", "GP-Over+HC+EI", "--exclude", "TR").stdout   # only 2 methods
+        assert "tests on AUC, secondary metric" in out and "Q1" in out and "initial regret" in out and "seeds differ" not in out
+        row = next(l for l in out.split("== overview: AUC")[1].splitlines() if l.startswith("Random")).split()
+        R = [np.array(json.load(open(f))["best_so_far"]) for f in sorted((res / "Ackley_cont3_cat5_levels11" / "Random").glob("seed_*.json"))]
+        auc = np.array([r.mean() for r in R]); q = np.percentile(auc, [50, 25, 75])
+        assert np.allclose([float(v) for v in row[2:]], [auc.mean(), auc.std(ddof=1) / 5 ** .5, auc.std(ddof=1), *q], rtol=1e-3), row
+        for s in (4, 5):
+            (res / "Levy_cont3_cat5_levels11" / "Random" / f"seed_{s}.json").unlink()
+        o1, o2 = (_cli(script, res / "Levy_cont3_cat5_levels11", *x).stdout for x in ((), ("--shared-seeds", "--markers")))
+        assert "seeds differ" in o1 and "varies" in o1 and "seeds differ" not in o2 and "seeds per method: 3" in o2
         assert _cli(script, res, "--methods", "nonexistent").returncode != 0 and _cli(script, res, "--baseline", "nonexistent").returncode != 0
 
 
@@ -507,6 +516,36 @@ def test_ctrl_c_stops_parallel_runs_and_filter_comes_before_validation():
         assert "TabPFN" in r.stdout and "error" not in r.stdout + r.stderr, r.stdout + r.stderr
 
 
+def test_gp_standardises_y_with_all_points_by_default():
+    sp = SearchSpace(3, [7] * 5); rng = np.random.default_rng(0)
+    X = sp.sample(40, rng); y = np.r_[rng.normal(100, 1, 20), rng.normal(0, 1, 20)]
+    for name in ("GP-Over", "GP-Trans", "GP-Dict"):
+        mk = lambda **k: build("surrogate", name, sp, np.random.default_rng(1), n_steps=2, n_restarts=1, **k).fit(X, y, n_ref=20)
+        a, b = mk(), mk(standardize="init")
+        assert (a.ymean, a.ystd) == (y.mean(), y.std()) and (b.ymean, b.ystd) == (y[:20].mean(), y[:20].std())
+        assert a.info() == {"standardize": "all"} and b.info() == {"standardize": "init"}
+    try:
+        build("surrogate", "GP-Over", sp, rng, standardize="first"); assert False
+    except ValueError:
+        pass
+    with tempfile.TemporaryDirectory() as d:
+        for kw in (dict(surrogate="GP-Over"), dict(algorithm="CoCaBO")):
+            assert json.load(open(run(_small(**kw, seeds="1"), results_dir=d, verbose=False)[0]))["surrogate_info"]["standardize"] == "all"
+
+
+def test_optimizer_settings_are_stored():
+    hc = dict(max_evals=150, n_pool=100, n_starts=5, n_cont_perturb=10, perturb_frac=0.1, parallel=True, adaptive_sigma=True, n_halvings=4)
+    with tempfile.TemporaryDirectory() as d:
+        get = lambda **kw: json.load(open(run(_small(**kw, seeds="1"), results_dir=d, verbose=False)[0]))["optimizer_info"]
+        assert get(surrogate="GP-Over") == hc and get(algorithm="Random") == {}
+        assert get(surrogate="GP-Over", optimizer="HC-seq")["parallel"] is False
+        assert get(surrogate="GP-Over", optimizer_kwargs=dict(n_starts=3)) == {**hc, "n_starts": 3}
+        assert all(get(surrogate="GP-Over", optimizer=o)["max_evals"] == 150 and len(get(surrogate="GP-Over", optimizer=o)) > 1 for o in ("GA", "SA", "SRS"))
+        assert get(algorithm="CoCaBO") == {**hc, "n_pool": 37}                          # 500, but at most max_evals // 4
+    L = build_loop(ExperimentConfig(algorithm="CoCaBO"), 1)
+    assert L.optimizer.info()["n_pool"] == 500 and L.optimizer.info()["max_evals"] == 2000
+
+
 def test_gp_hyperparameters_are_stored_and_compare_warns_about_mixed_runs():
     spec = importlib.util.spec_from_file_location("cmp2", ROOT / "scripts" / "compare.py")
     cm = importlib.util.module_from_spec(spec); spec.loader.exec_module(cm)
@@ -524,7 +563,10 @@ def test_gp_hyperparameters_are_stored_and_compare_warns_about_mixed_runs():
         w = cm.consistency_warnings(load(), 10)
         assert len(w) == 3 and "cut to 10 of up to 14" in w[0] and "CoCaBO seed 3" in w[0] and "device" in w[1] and "torch" in w[2], w
         r.pop("env"); r.pop("torch_threads"); r["device"] = "cpu"; fs[2].write_text(json.dumps(r))         # files of older versions
-        assert len(cm.consistency_warnings(load(), 10)) == 1
+        r["surrogate_info"] = {}; fs[2].write_text(json.dumps(r))                                          # GP files from before "standardize" existed
+        w = cm.consistency_warnings(load(), 10); assert len(w) == 2 and "y standardisation" in w[1] and "init (seed 3)" in w[1], w
+        fs[2].unlink()
+        w = cm.consistency_warnings(load(), 14); assert len(w) == 1 and "seeds differ" in w[0] and "1-2 (CoCaBO" in w[0], w
     assert cm.seed_ranges([21, 22, 23, 30]) == "21-23,30"
 
 

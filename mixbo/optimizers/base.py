@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
+from ..registry import class_params
 from ..space import rows_in
 
 
@@ -52,6 +53,10 @@ class AcqOptimizer(ABC):
     @abstractmethod
     def optimize(self, acq, X_obs: np.ndarray, tr) -> np.ndarray:
         """Return the next point, shape (1, d)."""
+
+    def info(self) -> dict:
+        """All settings really in use, defaults included; stored in the seed file."""
+        return {k: getattr(self, k) for k in class_params(type(self)) if k not in ("space", "rng") and hasattr(self, k)}
 
     def stats(self) -> dict:
         return dict(acq_evals=int(self.n_evals), surrogate_calls=int(self.n_calls))

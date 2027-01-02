@@ -92,6 +92,7 @@ def build_loop(cfg: ExperimentConfig, seed: int, verbose=False, print_every=10, 
     loop = BOLoop(problem, alg, tr, X_init, cfg.total_budget, verbose=verbose, print_every=print_every,
                   seed=seed, header=f"{prefix}seed {seed} | {cfg.problem_title('short')} | {cfg.display_name()} | {device_of(cfg)}")
     loop.surrogate = surrogate
+    loop.optimizer = getattr(alg, "optimizer", None) or getattr(alg, "search", None)       # CoCaBO: its continuous search
     return loop
 
 
@@ -127,7 +128,7 @@ def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=T
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = out_dir / "config.json"
     if cfg_path.exists() and not overwrite:
-        old = json.load(open(cfg_path))
+        old = json.loads(cfg_path.read_text())
         if old.get("config") != _jsonable(cfg.core_dict()):
             raise RuntimeError(f"{cfg_path} exists with a different config; set cfg.tag or results_dir "
                                f"(or overwrite=True)")
@@ -145,6 +146,7 @@ def run(cfg: ExperimentConfig, results_dir="results", overwrite=False, verbose=T
         res = loop.run()
         res.update(seed=seed, device=device_of(cfg), display_name=cfg.display_name(), problem=loop.problem.info(),
                    f_opt=loop.problem.f_opt, env=_env_info(), torch_threads=_torch_threads(),
-                   surrogate_info=loop.surrogate.info() if loop.surrogate is not None else {})
+                   surrogate_info=loop.surrogate.info() if loop.surrogate is not None else {},
+                   optimizer_info=loop.optimizer.info() if loop.optimizer is not None else {})
         _atomic_write_json(path, res)
     return paths

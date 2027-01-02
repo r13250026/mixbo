@@ -18,7 +18,7 @@ class Surrogate(ABC):
 
     @abstractmethod
     def fit(self, X: np.ndarray, y: np.ndarray, n_ref: int | None = None):
-        """n_ref: standardise y with the mean/std of the first n_ref points (the window's init points)."""
+        """n_ref: number of initial points of the current window; only used by GPs with standardize="init"."""
 
     @abstractmethod
     def predict(self, X: np.ndarray):

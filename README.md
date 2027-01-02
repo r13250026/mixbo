@@ -40,10 +40,13 @@ One experiment or a grid, JSON or YAML (`examples/`).  Seeds: `"1-20"` (both end
 A grid gives `shared`, `problems`, `methods`; every (problem, method, seed) is one resumable task; failures go to `results/failures.log`.
 
 ## Reports (`scripts/compare.py`)
-Per problem: header, overview (n, final regret mean / median / SE / SD, AUC, time per run; every method with all its seeds), regret at checkpoints
-(mean (median)), tests on the final regret with the seeds shared by all methods (Friedman over methods, Wilcoxon signed-rank against the reference,
-Holm-corrected; `--ci` adds a bootstrap CI).  Several problems: across-problem Friedman / Wilcoxon / Holm on the median final regret (blocks = problems;
-about 10 problems are needed for useful power).  Hidden unless asked: `--thresholds`, `--tr-report`.  Figures and the text report: `figures/`.
+Per problem: header, overview of the final regret and of the AUC (mean / SE / SD / median / Q1 / Q3; every method with all its seeds, or only the common
+ones with `--shared-seeds`), regret at checkpoints (mean (median)), tests on the final regret (primary) and the AUC (secondary) with the seeds shared by all
+methods (Friedman over methods, Wilcoxon signed-rank against the reference, Holm-corrected within each metric; `--ci` adds a bootstrap CI).  The reference is
+the first method unless `--baseline TabPFN` is given.  Several problems: across-problem Friedman / Wilcoxon / Holm on the median final regret (blocks =
+problems; about 10 problems are needed for useful power).  For that Wilcoxon test the regret is divided by the problem's initial regret (median after the
+initial design, the same for all methods), otherwise problems with large values dominate.  Hidden unless asked: `--thresholds`, `--tr-report`.
+Figures (mean +- SE; dashed line = end of the initial design; `--markers` adds markers) and the text report: `figures/`.
 
 Figures use Okabe-Ito colours (colour-blind safe); every method keeps its colour and marker when others are filtered out.  If all
 surrogates share optimizer, acquisition and TR setting, the legend shows only the surrogate (`GP-Trans`) and names the shared part in
@@ -51,13 +54,14 @@ its title; otherwise full names.  `--title short` gives `Ackley (c3k5)` instead 
 
 `run.py` prints the device of every method: the GPs run on CPU in float64, TabPFN picks CUDA if available, else CPU
 (`--methods TabPFN --surrogate-kwargs '{"device": "mps"}'` forces Apple's GPU, which was slower).  Do not compare run times across devices.
-Each seed file stores `device`, `env` (package versions), `torch_threads` and `surrogate_info` (for TabPFN: weights file, precision, architecture
-and number of parameters of the network that was really loaded, cache settings).  Every BO step of a GP stores the fitted hyper-parameters in `hp` (`ls_x`,
+Each seed file stores `device`, `env` (package versions), `torch_threads` and `surrogate_info` (for GPs: `standardize`; for TabPFN: weights file, precision, architecture
+and number of parameters of the network that was really loaded, cache settings).  `optimizer_info` holds all search settings in use, defaults
+included (pool size, number of starts, perturbations, sigma; for CoCaBO those of its continuous search).  Every BO step of a GP stores the fitted hyper-parameters in `hp` (`ls_x`,
 `outputscale`, `noise`, `ell`; `ls_d` as min / median / max).
 **Reproducibility:** the same seed gives the same run only with the same machine, device, package versions, thread count and cache settings.  Tiny numerical
 differences can change one chosen point and then the rest of the path.  `--jobs N` divides the threads among the workers, so keep it fixed.
-`compare.py` prints a warning if runs differ in length, device, threads, package versions or TabPFN weights / precision.
-Filters: `--methods`, `--exclude`, `--baseline`.
+`compare.py` prints a warning if runs differ in length, seeds, device, threads, package versions, TabPFN weights / precision or the y standardisation of the GPs
+(GP files without that entry were made by older versions, which used the initial points).  Filters: `--methods`, `--exclude`, `--baseline`, `--shared-seeds`.
 
 ## Test problems
 `--problem Ackley | Levy | Rosenbrock | Branin | Hartmann | Rastrigin | Powell | DixonPrice | Michalewicz | StyblinskiTang | Func2C | Func3C`.  Except for Func2C / Func3C the function is evaluated on a
@@ -90,7 +94,7 @@ The methods here are *the papers' kernels in one framework*, not the authors' co
 | acquisition | CoCaBO: UCB; others: EI | same | EI |
 | acquisition search | Casmopolitan: gradient step / random neighbour, alternating; BODi: local search / gradient | BODi: CMA-ES for the continuous part | joint hill climbing without gradients, cap 2000 |
 | GP refit | CoCaBO: every 10 steps | Casmopolitan, BODi: every step | every step |
-| y standardisation of the GPs | Casmopolitan: initial points | Casmopolitan: ranks -> normal (copula); BODi, CoCaBO: all points | mean / SD of the initial points (TabPFN: its own, all points) |
+| y standardisation of the GPs | Casmopolitan: initial points | Casmopolitan: ranks -> normal (copula); BODi, CoCaBO: all points | mean / SD of all points seen so far, new at every step (TabPFN does the same internally); `--methods GP- CoCaBO --surrogate-kwargs '{"standardize": "init"}'` with another `--results-dir` uses the initial points only |
 | continuous lengthscales | - | CoCaBO, Casmopolitan: one shared by default; BODi: one per dimension | one per dimension |
 | continuous lengthscale range | Casmopolitan: [0.01, 0.5] | Casmopolitan (ARD): same; BODi: no upper bound; CoCaBO: [1e-4, 3] | [0.01, 0.5]; it binds on Levy |
 | noise range | Casmopolitan: [1e-5, 0.1] | Casmopolitan: [1e-6, 0.1]; BODi: >= 1e-4; CoCaBO: [1e-6, 1] | [1e-5, 0.1] |
